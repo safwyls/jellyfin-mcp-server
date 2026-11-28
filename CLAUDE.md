@@ -30,6 +30,14 @@ New tools go in the matching `tools/` module with the right level, and get a uni
 
 `set_item_image` (`tools/images.py`) uses `POST /Items/{id}/RemoteImages/Download?type=&imageUrl=`. The server downloads the URL itself. For Backdrop it adds an image; for every other type it replaces the current one, which is why the tool is destructive and not idempotent. The RemoteImages routes take no `userId`, so the tools check the item with `jf.get_item()` first.
 
+File tools (`tools/files.py`, admin only) change media on disk. Keep their filesystem logic in `jellyfin_mcp/files.py`, which is plain functions testable on temporary folders (`tests/test_files.py`).
+- **Map paths.** Map every Jellyfin path with `PathMapper` (`JELLYFIN_MCP_PATH_MAP`).
+- **Stay inside the libraries.** Check every source and target with `find_root` / `check_plan`: inside a library folder, symlinks resolved, never overwriting.
+- **Run changes through plans.** Run changes only via `apply_plan`, which rolls back on failure.
+- **Never delete.** Move to `.jellyfin-mcp-trash` with `plan_trash` / `commit_trash`, which write the manifest before moving.
+- **Dry run first.** New write tools default to `dry_run=True`.
+- **Tell Jellyfin.** Call `notify()` (`POST /Library/Media/Updated`) after changing paths.
+
 Session tools take a session ID or device name. Resolve it with `sessions.resolve_session`, which also refuses devices without remote control. Check `supported_commands(session)` before sending a general command such as volume or `DisplayMessage`.
 
 ## Available Tools
@@ -82,6 +90,12 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `list_plugins` | *(admin)* Installed plugins, status, available updates |
 | `list_users_and_devices` | *(admin)* User accounts and registered devices |
 | `restart_server` | *(admin)* Restart Jellyfin; refuses while someone is playing unless forced |
+| `list_item_files` | *(admin)* Files behind an item: main video, companions, other videos, versions, suggested name |
+| `rename_item_files` | *(admin)* Rename to Jellyfin naming (with companions, own folder); dry run by default |
+| `trash_duplicate` | *(admin)* Move a verified duplicate's files to the library trash; dry run by default |
+| `list_trash` | *(admin)* What's in the libraries' `.jellyfin-mcp-trash` folders |
+| `restore_from_trash` | *(admin)* Put a trash entry's files back |
+| `manage_versions` | *(admin)* Merge duplicates into one item with versions, or split them |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -101,6 +115,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_07_metadata.spec.md` — metadata audit, identify, edit/lock, refresh, artwork, subtitles
 - `tests/test_08_sessions_playback.spec.md` — sessions, remote playback, playback/volume control, messages (needs an open client)
 - `tests/test_09_admin.spec.md` — admin mode gating, logs, plugins, users/devices, restart (run restart last)
+- `tests/test_10_files.spec.md` — file tools on a test copy: inspect, rename, merge/split, trash and restore (needs media mounted)
 
 ## Transports
 

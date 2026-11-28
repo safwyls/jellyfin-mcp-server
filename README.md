@@ -72,6 +72,20 @@ Only registered when `JELLYFIN_MCP_MODE=admin`.
 - **Users and devices** — accounts (admin, disabled, remote access, last login) and registered devices (read-only)
 - **Restart server** — refuses while anyone is playing something, unless forced
 
+### File Management (admin mode only)
+Fixes duplicates and messy filenames on disk. These tools need Jellyfin's media folders mounted into the MCP container with write access (see [Mounting media for the file tools](#mounting-media-for-the-file-tools)).
+- **Inspect files** — the files behind an item, in Jellyfin and in the container: the main video, its subtitles, `.nfo` files, images and extras, any other videos in the folder, merged versions, and the name Jellyfin's naming guide suggests
+- **Rename to Jellyfin's naming** — `Title (Year)` for movies (optionally with `[imdbid-…]` so Jellyfin always identifies it) and `Series S01E02 - Title` for episodes. Subtitles, `.nfo` files, images and extras are renamed too. A movie's own folder is renamed with it; a movie sharing a folder with other videos is moved into a folder of its own.
+- **Merge or split versions** — group duplicate copies (say 1080p and 4K) into one movie with several versions, without touching any files, or split them apart again
+- **Trash a duplicate** — move one copy's files into a `.jellyfin-mcp-trash` folder in the same library, keeping the other copy. It refuses unless the two really are duplicates (same IMDb, TMDb or TVDb ID, or same title and year, or the same episode) and the kept copy's file is present.
+- **Restore from the trash** — list what's in the trash, with sizes, and put any entry back. Nothing is ever deleted permanently: empty the trash folder by hand once you're sure.
+
+Safety rules for every file tool:
+- Changes are a **dry run by default**. They return the planned moves, and only run when called again with `dry_run=false`.
+- They only touch paths inside Jellyfin's library folders, with symlinks resolved first. They never overwrite an existing file, and never copy between filesystems.
+- If any step fails, the completed steps are undone.
+- After a change, Jellyfin is told which paths changed. Renamed files may show up in Jellyfin as new items, so a rename returns the item's earlier watch state, to restore with `set_user_data`.
+
 ## Requirements
 
 - Python 3.11+ (required by FastMCP 4)
@@ -114,9 +128,9 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 |------|-------|-------|
 | `read-only` | Only tools that read. Nothing on the server or any device can change. | 25 |
 | `standard` *(default)* | Read tools, plus: scans and scheduled tasks; watch state and favorites; playlist and collection editing; metadata edits, refreshes and re-identification; artwork; subtitle downloads; and playback control on devices | 45 |
-| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only): server logs, plugins and updates, users and devices, and server restart | 49 |
+| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only) (server logs, plugins and updates, users and devices, server restart) and the [file tools](#file-management-admin-mode-only) (rename, merge, trash and restore) | 55 |
 
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`, `rename_item_files` and `trash_duplicate`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
 ## Running locally
 
@@ -153,10 +167,11 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 | `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`, `http`, or `sse` |
 | `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | `0.0.0.0` / `8000` / `/mcp` | Listen address and endpoint path |
 | `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
+| `JELLYFIN_MCP_PATH_MAP` | *(empty)* | File tools only: where Jellyfin's library paths are mounted in this container, as `jellyfin_path=container_path;…`. Leave empty when they're mounted at the same paths Jellyfin uses. |
 
 `GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
 
-In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or an HTTPS reverse proxy. Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look.
+In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or an HTTPS reverse proxy. Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look.
 
 ### Any Docker host
 
@@ -188,11 +203,37 @@ services:
       JELLYFIN_USERNAME: your-username
       MCP_AUTH_TOKEN: your-long-random-token
       # JELLYFIN_MCP_MODE: read-only   # or admin; default standard
+      # For the file tools (admin mode), also mount your media; see "Mounting media for the file tools".
 ```
 
 If Jellyfin also runs as a TrueNAS app, use the NAS's LAN IP plus the web port shown in the Jellyfin app's settings (Jellyfin's own default is `8096`). Don't use `localhost`, which points at the MCP container itself.
 
 To update after a new image is published, open the app in **Apps** and choose **Update** (or edit and save it), so TrueNAS pulls the new `latest` image.
+
+### Mounting media for the file tools
+
+The [file tools](#file-management-admin-mode-only) only work in `admin` mode, and only on folders mounted into this container. They need write access, and they're simplest when the folders are mounted at the same paths the Jellyfin container uses.
+1. In TrueNAS, open the Jellyfin app's settings and note each storage entry's **host path** and **mount path**, for example `/mnt/tank/media/movies` → `/media/movies`.
+2. Add the same mounts to the MCP app. Also run it as the same user and group as Jellyfin (TrueNAS apps default to `568:568`), so its renames have the same file permissions:
+
+```yaml
+services:
+  jellyfin-mcp:
+    image: ghcr.io/safwyls/jellyfin-mcp-server:latest
+    user: "568:568"                     # same user and group as the Jellyfin app
+    environment:
+      JELLYFIN_MCP_MODE: admin
+      # ...JELLYFIN_URL, JELLYFIN_API_KEY, JELLYFIN_USERNAME, MCP_AUTH_TOKEN as above
+    volumes:
+      - /mnt/tank/media/movies:/media/movies   # host path : Jellyfin's mount path
+      - /mnt/tank/media/shows:/media/shows
+```
+
+On startup, the app log shows one line per library folder, saying whether it's `writable`, `read-only` or `NOT MOUNTED`.
+
+If you can't mount at Jellyfin's paths, map them instead, for example `JELLYFIN_MCP_PATH_MAP: "/media/movies=/data/movies;/media/shows=/data/shows"`.
+
+Moves and trashing use plain renames, which don't work across filesystems. So the trash folder (`.jellyfin-mcp-trash`) sits inside each library folder, and a rename never moves a file to a different dataset. The trash folder contains a `.ignore` file, so Jellyfin skips it when scanning.
 
 ## Connecting a client
 
