@@ -35,6 +35,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             sessions = await jf.get("/Sessions")
             result["sessions"] = [
                 {
+                    "id": s.get("Id", ""),
                     "user": s.get("UserName", ""),
                     "client": s.get("Client", ""),
                     "device": s.get("DeviceName", ""),

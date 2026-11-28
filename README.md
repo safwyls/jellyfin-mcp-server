@@ -48,6 +48,14 @@ Per-user tools default to `JELLYFIN_USERNAME`. Pass `user` to read or change ano
 ### Subtitles
 - **Search and download subtitles** for a movie or episode, by language, with exact-file matches ranked first. Needs a subtitle provider plugin such as OpenSubtitles installed in Jellyfin.
 
+### Playback and Devices
+- **List sessions** — who is watching what on which device, with position, progress, paused state, volume, queue length, and whether the device accepts remote control
+- **Play on a device** — play items now, queue them next or last, shuffle, or start an instant mix, optionally from a start position
+- **Control playback** — pause, resume, stop, next, previous, seek, and volume up, down, mute, unmute or set. Volume needs a client that supports it, usually TV and mobile apps.
+- **Send a message** — show a message on a device's screen
+
+Devices can be named instead of using session IDs ("pause the Living Room TV"). An ambiguous name returns the matching sessions to choose from. Only clients with remote control enabled can be controlled.
+
 ### Scheduled Tasks
 - **List scheduled tasks** — see all tasks with their current state and progress percentage
 - **Run tasks on demand** — trigger any scheduled task immediately (library scans, lyrics downloads, etc.)

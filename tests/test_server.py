@@ -24,9 +24,12 @@ WRITE_TOOLS = {
     "apply_metadata_match",
     "update_item_metadata",
     "download_subtitle",
+    "play_on_device",
+    "control_session",
+    "send_message",
     "run_scheduled_task",
 }
-READ_TOOL_COUNT = 23
+READ_TOOL_COUNT = 24
 
 
 async def tool_map(mode: str) -> dict:
@@ -36,7 +39,7 @@ async def tool_map(mode: str) -> dict:
 
 async def test_standard_mode_has_all_tools():
     tools = await tool_map("standard")
-    assert len(tools) == READ_TOOL_COUNT + len(WRITE_TOOLS) == 39
+    assert len(tools) == READ_TOOL_COUNT + len(WRITE_TOOLS) == 43
     assert WRITE_TOOLS <= tools.keys()
 
 
