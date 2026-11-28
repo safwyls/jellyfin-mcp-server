@@ -1,6 +1,6 @@
 # Jellyfin MCP Server
 
-An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server. Built with [FastMCP](https://github.com/jlowin/fastmcp) and designed for use with [Claude Code](https://docs.anthropic.com/en/docs/claude-code), but compatible with any MCP client.
+An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4 and designed for use with [Claude Code](https://docs.anthropic.com/en/docs/claude-code), but compatible with any MCP client.
 
 ## Capabilities
 
@@ -8,12 +8,24 @@ An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage
 - **List libraries** — enumerate all configured libraries (Movies, Music, Shows, Books, etc.)
 - **Scan libraries** — trigger a full rescan or rescan a specific library
 
+- **Library stats** — item totals by type, plus per-library counts
+
 ### Search & Browse
 - **Search media** — find items by keyword with optional type filtering (Audio, MusicAlbum, MusicArtist, Movie, Series, Episode, Book)
-- **Browse library** — paginated browsing with configurable sorting (by name, date added, rating, year, etc.)
-- **Get item details** — full metadata for any item including genres, tags, people, file path, bitrate, and provider IDs
+- **Browse library** — paginated browsing with filters for genre, person, studio, year, minimum rating, watched/unwatched and favorites, plus sorting (name, date added, date played, rating, year, random, etc.). Results include watch state.
+- **Get item details** — full metadata for any item, including genres, tags, people, file path, bitrate, video/audio/subtitle streams, provider IDs, and watch state
 - **Get recent items** — recently added content, sorted newest first
 - **Find similar items** — discover related content based on a given item
+- **Continue watching** — items started but not finished, with progress
+- **Genres and people** — list genre names, and find actors and directors by name to filter browsing
+- **Find media by quality** — filter by resolution, codec, HDR, audio channels, audio language, or subtitle language, e.g. "4K movies", "non-HEVC 1080p", or "movies without English subtitles"
+
+### TV Shows
+- **Next up** — the next episode to watch for each show, or for one show
+- **Upcoming episodes** — episodes with a future air date
+- **Seasons and episodes** — walk a series season by season, with watch state and missing-episode markers
+
+Per-user tools default to `JELLYFIN_USERNAME`. Pass `user` to use another account's watch state.
 
 ### Playlist Management
 - **List, create, and delete playlists**
@@ -29,7 +41,7 @@ An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+ (required by FastMCP 4)
 - [uv](https://docs.astral.sh/uv/) (recommended) or pip
 - A Jellyfin server with an API key
 
@@ -57,7 +69,19 @@ JELLYFIN_API_KEY=your-api-key-here
 JELLYFIN_USERNAME=your-username-here
 ```
 
-The username is resolved to a user ID at startup. This is required for user-scoped API calls (playlists, item details, etc.) since API key authentication doesn't support the `/Users/Me` endpoint.
+The username is resolved to a user ID on first use. User-scoped API calls (playlists, watch state, item details, etc.) need it, because API key authentication doesn't support the `/Users/Me` endpoint.
+
+### Access modes
+
+`JELLYFIN_MCP_MODE` controls which tools exist at all. Tools outside the mode are never registered, so clients can't see or call them.
+
+| Mode | Tools |
+|------|-------|
+| `read-only` | Only tools that read. Nothing on the server can change. |
+| `standard` *(default)* | Read tools plus scans, scheduled tasks, and playlist create/modify/delete |
+| `admin` | Everything in `standard`, plus future admin tools (restart, logs, plugins). Currently the same as `standard`. |
+
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools like `delete_playlist`, `modify_playlist` and `run_scheduled_task`.
 
 ## Usage with Claude Code
 
@@ -71,21 +95,32 @@ To use this server from a different project, add it to that project's `.mcp.json
     "jellyfin": {
       "type": "stdio",
       "command": "uv",
-      "args": ["run", "--project", "/path/to/jellyfin-mcp-server", "python", "jellyfin_mcp.py"]
+      "args": ["run", "--project", "/path/to/jellyfin-mcp-server", "jellyfin-mcp"]
     }
   }
 }
 ```
+
+> Upgrading from 0.1: the server is now a package with a `jellyfin-mcp` command, and `jellyfin_mcp.py` is gone. Change `python jellyfin_mcp.py` to `jellyfin-mcp` (or `python -m jellyfin_mcp`) in any existing config.
 
 ## Usage with other MCP clients
 
 Run the server directly:
 
 ```bash
-uv run python jellyfin_mcp.py
+uv run jellyfin-mcp
 ```
 
 The server communicates over stdio using the MCP protocol by default.
+
+## Development
+
+```bash
+uv sync            # includes the dev dependency group (pytest, respx)
+uv run pytest -q
+```
+
+Unit tests in `tests/test_*.py` mock Jellyfin with respx and drive the tools through an in-memory MCP client. They run in CI before every image build. The `tests/*.spec.md` files are manual checks to run against a live server.
 
 ## Running over the network (Docker / TrueNAS)
 
@@ -97,13 +132,14 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 | `JELLYFIN_API_KEY` | — | Jellyfin API key |
 | `JELLYFIN_USERNAME` | — | Jellyfin user for user-scoped calls |
 | `MCP_AUTH_TOKEN` | *(empty)* | Shared secret; clients send `Authorization: Bearer <token>`. If empty, the endpoint is unauthenticated. |
+| `JELLYFIN_MCP_MODE` | `standard` | `read-only`, `standard`, or `admin` (see [Access modes](#access-modes)) |
 | `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`, `http`, or `sse` |
 | `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | `0.0.0.0` / `8000` / `/mcp` | Listen address and endpoint path |
 | `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
 
-`GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`.
+`GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
 
-The tools can delete playlists and kick off scans, so set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet.
+The tools can delete playlists and kick off scans, so set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look.
 
 ### Any Docker host
 

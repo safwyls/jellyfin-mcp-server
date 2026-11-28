@@ -3,7 +3,7 @@
     "jellyfin": {
       "type": "stdio",
       "command": "uv",
-      "args": ["run", "python", "jellyfin_mcp.py"]
+      "args": ["run", "jellyfin-mcp"]
     }
   }
 }

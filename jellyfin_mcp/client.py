@@ -1,0 +1,233 @@
+"""Async Jellyfin HTTP client with readable errors and cached user lookup."""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from typing import Any
+
+import httpx
+from fastmcp.exceptions import ToolError
+
+from .config import Settings
+
+log = logging.getLogger("jellyfin_mcp")
+
+# Oldest Jellyfin release these tools are written against.
+MIN_SUPPORTED_VERSION = (10, 8)
+_USERS_TTL_SECONDS = 300
+
+
+def auth_header(api_key: str) -> str:
+    return (
+        f'MediaBrowser Token="{api_key}", '
+        f'Client="JellyfinMCP", Version="1.0.0", '
+        f'DeviceId="jellyfin-mcp", Device="Jellyfin MCP Server"'
+    )
+
+
+def parse_version(version: str | None) -> tuple[int, ...]:
+    """'10.10.3' -> (10, 10, 3); '10.9.0-rc1' -> (10, 9, 0). Unparseable parts become 0."""
+    parts: list[int] = []
+    for piece in (version or "").split("."):
+        digits = re.match(r"\d+", piece)
+        parts.append(int(digits.group()) if digits else 0)
+    return tuple(parts)
+
+
+def tool_error(message: str) -> ToolError:
+    """Build a ToolError for an expected failure, logging it here as one readable line.
+
+    FastMCP 4 logs ToolErrors with no traceback but also without their message, so the
+    message is logged here and FastMCP's own line is demoted to DEBUG.
+    """
+    log.warning("Tool failed: %s", message)
+    return ToolError(message, log_level=logging.DEBUG)
+
+
+def _body_snippet(response: httpx.Response, limit: int = 200) -> str:
+    text = response.text.strip().replace("\n", " ")
+    return text[:limit] + ("..." if len(text) > limit else "")
+
+
+def error_for_response(response: httpx.Response, method: str, path: str) -> ToolError:
+    """Turn a failed Jellyfin response into a message an LLM (and a human) can act on."""
+    code = response.status_code
+    where = f"{method} {path}"
+    if code == 401:
+        return tool_error(
+            "Jellyfin rejected the API key (401 Unauthorized). Check JELLYFIN_API_KEY."
+        )
+    if code == 403:
+        return tool_error(
+            f"Jellyfin refused {where} (403 Forbidden). The API key or user lacks "
+            "permission for this action."
+        )
+    if code == 404:
+        return tool_error(
+            f"Not found (404) for {where}. The ID is probably wrong or the item was "
+            "deleted; look it up again with a search or list tool."
+        )
+    if 400 <= code < 500:
+        detail = _body_snippet(response)
+        return tool_error(
+            f"Jellyfin rejected {where} ({code}). {detail or 'Check the arguments.'}"
+        )
+    return tool_error(
+        f"Jellyfin server error ({code}) on {where}. {_body_snippet(response)}".rstrip()
+    )
+
+
+class JellyfinClient:
+    def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
+        self.settings = settings
+        self._transport = transport
+        self._http: httpx.AsyncClient | None = None
+        self._users: list[dict] | None = None
+        self._users_fetched_at = 0.0
+        self._default_user_id: str | None = None
+        self._version: tuple[int, ...] | None = None
+
+    # -- low-level -----------------------------------------------------------
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._http is None:
+            self._http = httpx.AsyncClient(
+                base_url=self.settings.jellyfin_url,
+                headers={"Authorization": auth_header(self.settings.jellyfin_api_key)},
+                timeout=30.0,
+                verify=self.settings.jellyfin_verify_ssl,
+                transport=self._transport,
+            )
+        return self._http
+
+    async def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: Any = None,
+    ) -> Any:
+        try:
+            r = await self._client().request(method, path, params=params, json=json)
+        except httpx.ConnectError as e:
+            raise tool_error(
+                f"Can't reach Jellyfin at {self.settings.jellyfin_url} ({e}). Check "
+                "JELLYFIN_URL and that the server is running and reachable from here."
+            ) from e
+        except httpx.TimeoutException as e:
+            raise tool_error(
+                f"Jellyfin at {self.settings.jellyfin_url} didn't respond in time "
+                f"({method} {path}). Try again, or use a smaller limit."
+            ) from e
+        except httpx.HTTPError as e:
+            raise tool_error(f"Request to Jellyfin failed ({method} {path}): {e}") from e
+
+        if r.is_error:
+            raise error_for_response(r, method, path)
+        if r.status_code == 204 or not r.content:
+            return None
+        try:
+            return r.json()
+        except ValueError as e:
+            raise tool_error(
+                f"Jellyfin returned a non-JSON response for {method} {path}. Is "
+                "JELLYFIN_URL pointing at Jellyfin (and not a login page or proxy)?"
+            ) from e
+
+    async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.request("GET", path, params=params)
+
+    async def post(
+        self, path: str, json: Any = None, params: dict[str, Any] | None = None
+    ) -> Any:
+        return await self.request("POST", path, params=params, json=json)
+
+    async def delete(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.request("DELETE", path, params=params)
+
+    async def server_version(self) -> tuple[int, ...]:
+        """Jellyfin version as a tuple, fetched once. Used to pick version-specific routes."""
+        if self._version is None:
+            info = await self.get("/System/Info")
+            self._version = parse_version(info.get("Version"))
+        return self._version
+
+    # -- users ---------------------------------------------------------------
+
+    async def _list_users(self) -> list[dict]:
+        if self._users is None or time.monotonic() - self._users_fetched_at > _USERS_TTL_SECONDS:
+            self._users = await self.get("/Users") or []
+            self._users_fetched_at = time.monotonic()
+        return self._users
+
+    async def user_id(self, username: str | None = None) -> str:
+        """Resolve a Jellyfin username to its ID (defaults to JELLYFIN_USERNAME).
+
+        API-key auth doesn't support /Users/Me, so users are looked up by name.
+        """
+        wanted = (username or self.settings.jellyfin_username).strip()
+        is_default = not username or wanted.lower() == self.settings.jellyfin_username.lower()
+        if is_default and self._default_user_id:
+            return self._default_user_id
+
+        users = await self._list_users()
+        match = next((u for u in users if u.get("Name", "").lower() == wanted.lower()), None)
+        if not match:
+            available = ", ".join(u.get("Name", "") for u in users) or "none"
+            raise tool_error(f"Jellyfin user '{wanted}' not found. Available users: {available}")
+        if is_default:
+            self._default_user_id = match["Id"]
+        return match["Id"]
+
+    async def aclose(self) -> None:
+        if self._http is not None:
+            await self._http.aclose()
+            self._http = None
+
+
+def check_connection(settings: Settings) -> None:
+    """Log whether Jellyfin is reachable and which version it runs. Never raises.
+
+    Uses a short-lived sync request so it can run before the server's event loop starts.
+    """
+    try:
+        r = httpx.get(
+            f"{settings.jellyfin_url}/System/Info",
+            headers={"Authorization": auth_header(settings.jellyfin_api_key)},
+            timeout=10.0,
+            verify=settings.jellyfin_verify_ssl,
+        )
+    except httpx.HTTPError as e:
+        log.warning(
+            "Can't reach Jellyfin at %s (%s). Tools will fail until it is reachable.",
+            settings.jellyfin_url,
+            e,
+        )
+        return
+    if r.status_code == 401:
+        log.warning("Jellyfin at %s rejected the API key (401).", settings.jellyfin_url)
+        return
+    if r.is_error:
+        log.warning("Jellyfin at %s returned %s for /System/Info.", settings.jellyfin_url, r.status_code)
+        return
+    try:
+        info = r.json()
+    except ValueError:
+        log.warning("%s/System/Info did not return JSON. Is JELLYFIN_URL correct?", settings.jellyfin_url)
+        return
+    version = info.get("Version", "unknown")
+    log.info(
+        "Connected to Jellyfin %s (%s) at %s",
+        version,
+        info.get("ServerName", "?"),
+        settings.jellyfin_url,
+    )
+    if parse_version(version)[:2] < MIN_SUPPORTED_VERSION:
+        log.warning(
+            "Jellyfin %s is older than %s; some tools may not work.",
+            version,
+            ".".join(map(str, MIN_SUPPORTED_VERSION)),
+        )

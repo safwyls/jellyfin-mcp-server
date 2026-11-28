@@ -1,0 +1,103 @@
+"""Build the FastMCP server and run it over stdio or HTTP."""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import sys
+
+import httpx
+from fastmcp import FastMCP
+from fastmcp.server.auth import AccessToken, TokenVerifier
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from .client import JellyfinClient, check_connection
+from .config import ConfigError, Settings, load_dotenv_files, load_settings
+from .registry import ToolRegistrar
+from .tools import browse, library, playlists, shows, status, tasks
+
+log = logging.getLogger("jellyfin_mcp")
+
+INSTRUCTIONS = """\
+Tools for one Jellyfin media server. IDs come from list/search/browse tools; never guess them.
+Use browse_library for filtered listings (genre, person, studio, year, watched, favorites),
+search_media for keyword lookups, and the shows tools for seasons, episodes and next-up.
+Per-user tools default to the server's configured user; pass `user` to act for another one.
+"""
+
+
+class StaticBearerVerifier(TokenVerifier):
+    """Accepts a single shared bearer token, compared in constant time."""
+
+    def __init__(self, token: str):
+        super().__init__()
+        self._token = token
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if hmac.compare_digest(token.encode(), self._token.encode()):
+            return AccessToken(token=token, client_id="jellyfin-mcp-client", scopes=[])
+        return None
+
+
+def create_server(
+    settings: Settings,
+    *,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> FastMCP:
+    """Create the MCP server. ``http_transport`` lets tests swap in a mock Jellyfin."""
+    auth = (
+        StaticBearerVerifier(settings.auth_token)
+        if settings.transport != "stdio" and settings.auth_token
+        else None
+    )
+    mcp = FastMCP("jellyfin", instructions=INSTRUCTIONS, auth=auth)
+
+    @mcp.custom_route("/health", methods=["GET"])
+    async def health(_request: Request) -> JSONResponse:
+        """Unauthenticated liveness check for Docker / TrueNAS health checks."""
+        return JSONResponse({"status": "ok"})
+
+    jf = JellyfinClient(settings, transport=http_transport)
+    tool = ToolRegistrar(mcp, settings)
+    for module in (library, browse, shows, playlists, tasks, status):
+        module.register(tool, jf)
+
+    log.info(
+        "Mode '%s': %d tools enabled%s",
+        settings.mode,
+        len(tool.registered),
+        f", {len(tool.skipped)} hidden ({', '.join(tool.skipped)})" if tool.skipped else "",
+    )
+    return mcp
+
+
+def main() -> None:
+    # Logs go to stderr: in stdio mode, stdout carries the MCP protocol.
+    logging.basicConfig(
+        level=logging.INFO, stream=sys.stderr, format="%(levelname)s %(name)s: %(message)s"
+    )
+    load_dotenv_files()
+    try:
+        settings = load_settings()
+    except ConfigError as e:
+        sys.exit(f"Configuration error: {e}")
+
+    mcp = create_server(settings)
+
+    if settings.transport == "stdio":
+        mcp.run(show_banner=False)
+        return
+
+    if not settings.auth_token:
+        log.warning(
+            "MCP_AUTH_TOKEN is not set; the MCP endpoint is open to anyone who can reach it."
+        )
+    check_connection(settings)
+    mcp.run(
+        transport=settings.transport,  # type: ignore[arg-type]
+        host=settings.host,
+        port=settings.port,
+        path=settings.path,
+        show_banner=False,
+    )
