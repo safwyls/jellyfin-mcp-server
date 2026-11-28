@@ -1,13 +1,14 @@
 # Jellyfin MCP Server
 
-An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4 and designed for use with [Claude Code](https://docs.anthropic.com/en/docs/claude-code), but compatible with any MCP client.
+An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4 and designed for use with [Claude Code](https://code.claude.com/docs/en/overview), but compatible with any MCP client. It runs locally over stdio or as a Docker container that serves MCP over HTTP (see [Running over the network](#running-over-the-network-docker--truenas)).
+
+This is a fork of [AlphaGit/jellyfin-mcp-server](https://github.com/AlphaGit/jellyfin-mcp-server). It adds the Docker/HTTP deployment, access modes, and the tools beyond the original sixteen.
 
 ## Capabilities
 
 ### Library Management
 - **List libraries** — enumerate all configured libraries (Movies, Music, Shows, Books, etc.)
 - **Scan libraries** — trigger a full rescan or rescan a specific library
-
 - **Library stats** — item totals by type, plus per-library counts
 
 ### Search & Browse
@@ -61,7 +62,7 @@ Devices can be named instead of using session IDs ("pause the Living Room TV"). 
 - **Run tasks on demand** — trigger any scheduled task immediately (library scans, lyrics downloads, etc.)
 
 ### Server Monitoring
-- **Server status** — version info, active sessions (with now-playing), scheduled task states, and recent activity log — all in a single configurable call
+- **Server status** — version info, active sessions (with IDs and now-playing), scheduled task states, and recent activity log — all in a single configurable call
 
 ### Administration (admin mode only)
 Only registered when `JELLYFIN_MCP_MODE=admin`.
@@ -79,10 +80,12 @@ Only registered when `JELLYFIN_MCP_MODE=admin`.
 ## Installation
 
 ```bash
-git clone https://github.com/AlphaGit/jellyfin-mcp-server.git
+git clone https://github.com/safwyls/jellyfin-mcp-server.git
 cd jellyfin-mcp-server
 uv sync
 ```
+
+For Docker or TrueNAS you don't need a local install; see [Running over the network](#running-over-the-network-docker--truenas).
 
 ## Configuration
 
@@ -106,13 +109,13 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 
 `JELLYFIN_MCP_MODE` controls which tools exist at all. Tools outside the mode are never registered, so clients can't see or call them.
 
-| Mode | Tools |
-|------|-------|
-| `read-only` | Only tools that read. Nothing on the server can change. |
-| `standard` *(default)* | Read tools plus scans, scheduled tasks, watch state and favorites, and playlist and collection editing |
-| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only): server logs, plugins and updates, users and devices, and server restart |
+| Mode | Tools | Count |
+|------|-------|-------|
+| `read-only` | Only tools that read. Nothing on the server or any device can change. | 24 |
+| `standard` *(default)* | Read tools, plus: scans and scheduled tasks; watch state and favorites; playlist and collection editing; metadata edits, refreshes and re-identification; subtitle downloads; and playback control on devices | 43 |
+| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only): server logs, plugins and updates, users and devices, and server restart | 47 |
 
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata` and `run_scheduled_task`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `run_scheduled_task` and, in admin mode, `restart_server`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
 ## Usage with Claude Code
 
@@ -151,7 +154,9 @@ uv sync            # includes the dev dependency group (pytest, respx)
 uv run pytest -q
 ```
 
-Unit tests in `tests/test_*.py` mock Jellyfin with respx and drive the tools through an in-memory MCP client. They run in CI before every image build. The `tests/*.spec.md` files are manual checks to run against a live server.
+Unit tests in `tests/test_*.py` mock Jellyfin with respx and drive the tools through an in-memory MCP client.
+- **CI:** they run on Python 3.11, 3.12 and 3.13 before every image build. CI runs with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`, so a FastMCP upgrade that removes something breaks CI rather than the running server.
+- **Live checks:** `tests/test_01_*.spec.md` through `tests/test_09_*.spec.md` are manual checks to run against a real server. The later ones change real data and say how to restore it.
 
 ## Running over the network (Docker / TrueNAS)
 
@@ -170,7 +175,7 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 
 `GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
 
-The tools can delete playlists and kick off scans, so set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look.
+In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or an HTTPS reverse proxy. Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look.
 
 ### Any Docker host
 
@@ -184,7 +189,7 @@ curl http://localhost:8000/health
 
 TrueNAS custom apps pull an image, so get one into a registry first:
 
-- **GHCR (easiest):** push this repo to GitHub. `.github/workflows/docker.yml` builds `linux/amd64` and `linux/arm64` images and publishes `ghcr.io/<owner>/jellyfin-mcp-server:latest` on every push to `main`. The package starts out private. Either make it public (GitHub → Packages → package settings → Change visibility) or add GHCR credentials under TrueNAS **Apps → Configuration → Manage Container Image Registries**.
+- **GHCR (easiest):** push this repo to GitHub. `.github/workflows/docker.yml` runs the tests, then builds `linux/amd64` and `linux/arm64` images and publishes `ghcr.io/<owner>/jellyfin-mcp-server:latest` on every push to `main`. Pull requests only check that the image builds. The package starts out private. Either make it public (GitHub → Packages → package settings → Change visibility) or add GHCR credentials under TrueNAS **Apps → Configuration → Manage Container Image Registries**.
 - **Build on the NAS:** clone the repo onto a dataset, then run `sudo docker build -t jellyfin-mcp:latest .` from a TrueNAS shell and use `image: jellyfin-mcp:latest` with `pull_policy: never`.
 
 Then go to **Apps → Discover Apps → ⋮ → Install via YAML** and paste:
@@ -201,9 +206,12 @@ services:
       JELLYFIN_API_KEY: your-api-key
       JELLYFIN_USERNAME: your-username
       MCP_AUTH_TOKEN: your-long-random-token
+      # JELLYFIN_MCP_MODE: read-only   # or admin; default standard
 ```
 
-If Jellyfin also runs as a TrueNAS app, use the NAS's LAN IP plus Jellyfin's published port (usually `8096`, or `30013` for the catalog app). Don't use `localhost`, which points at the MCP container itself.
+If Jellyfin also runs as a TrueNAS app, use the NAS's LAN IP plus the web port shown in the Jellyfin app's settings (Jellyfin's own default is `8096`). Don't use `localhost`, which points at the MCP container itself.
+
+To update after a new image is published, open the app in **Apps** and choose **Update** (or edit and save it), so TrueNAS pulls the new `latest` image.
 
 ### Connecting a client
 
