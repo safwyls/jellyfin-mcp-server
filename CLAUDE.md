@@ -28,6 +28,8 @@ New tools go in the matching `tools/` module with the right level, and get a uni
 
 `POST /Items/{id}` replaces the item with the posted copy, so a field missing from the GET can be wiped. `update_item_metadata` GETs with every editable field (`_EDIT_FIELDS`, including `Settings` for locks and the forced sort name), then re-reads the item and reports `unexpected_changes`. Keep both if you touch it. Tools that scan a whole library should use `paging.iter_items`.
 
+`set_item_image` (`tools/images.py`) uses `POST /Items/{id}/RemoteImages/Download?type=&imageUrl=`. The server downloads the URL itself. For Backdrop it adds an image; for every other type it replaces the current one, which is why the tool is destructive and not idempotent. The RemoteImages routes take no `userId`, so the tools check the item with `jf.get_item()` first.
+
 Session tools take a session ID or device name. Resolve it with `sessions.resolve_session`, which also refuses devices without remote control. Check `supported_commands(session)` before sending a general command such as volume or `DisplayMessage`.
 
 ## Available Tools
@@ -68,6 +70,8 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `apply_metadata_match` | Re-identify an item as a chosen provider match |
 | `update_item_metadata` | Edit metadata fields, locking edited fields; reports unexpected changes |
 | `find_metadata_problems` | Audit for unidentified items, missing overview/poster/genres, duplicates, missing episodes |
+| `list_remote_images` | Provider artwork (posters, backdrops, logos...) offered for an item |
+| `set_item_image` | Set an item's poster/backdrop/logo/... from an image URL (backdrops are added, other types replaced) |
 | `search_subtitles` | Search subtitle providers for a movie or episode |
 | `download_subtitle` | Download a subtitle from search_subtitles |
 | `list_sessions` | Connected devices: now playing, position, paused, volume, remote-control support |
@@ -94,7 +98,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_04_scheduled_tasks.spec.md` — scheduled task listing and triggering
 - `tests/test_05_server_status.spec.md` — server status sections
 - `tests/test_06_user_data_collections.spec.md` — watch state, playlist rename/move/instant mix, collections, delete guards
-- `tests/test_07_metadata.spec.md` — metadata audit, identify, edit/lock, refresh, subtitles
+- `tests/test_07_metadata.spec.md` — metadata audit, identify, edit/lock, refresh, artwork, subtitles
 - `tests/test_08_sessions_playback.spec.md` — sessions, remote playback, playback/volume control, messages (needs an open client)
 - `tests/test_09_admin.spec.md` — admin mode gating, logs, plugins, users/devices, restart (run restart last)
 

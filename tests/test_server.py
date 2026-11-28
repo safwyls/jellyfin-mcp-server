@@ -23,13 +23,14 @@ WRITE_TOOLS = {
     "refresh_item_metadata",
     "apply_metadata_match",
     "update_item_metadata",
+    "set_item_image",
     "download_subtitle",
     "play_on_device",
     "control_session",
     "send_message",
     "run_scheduled_task",
 }
-READ_TOOL_COUNT = 24
+READ_TOOL_COUNT = 25
 
 
 async def tool_map(mode: str) -> dict:
@@ -39,7 +40,7 @@ async def tool_map(mode: str) -> dict:
 
 async def test_standard_mode_has_all_tools():
     tools = await tool_map("standard")
-    assert len(tools) == READ_TOOL_COUNT + len(WRITE_TOOLS) == 43
+    assert len(tools) == READ_TOOL_COUNT + len(WRITE_TOOLS) == 45
     assert WRITE_TOOLS <= tools.keys()
 
 
@@ -51,7 +52,7 @@ async def test_admin_tools_only_in_admin_mode():
     assert not (ADMIN_TOOLS & standard.keys())
     admin = await tool_map("admin")
     assert ADMIN_TOOLS <= admin.keys()
-    assert len(admin) == len(standard) + len(ADMIN_TOOLS) == 47
+    assert len(admin) == len(standard) + len(ADMIN_TOOLS) == 49
     # Admin tools that only read are hinted read-only; restart is destructive.
     for name in ADMIN_TOOLS - {"restart_server"}:
         assert admin[name].annotations.read_only_hint is True
@@ -63,7 +64,8 @@ async def test_read_only_mode_hides_write_tools():
     tools = await tool_map("read-only")
     assert not (WRITE_TOOLS & tools.keys())
     assert len(tools) == READ_TOOL_COUNT
-    assert {"browse_library", "find_metadata_problems", "search_subtitles", "search_metadata_matches"} <= tools.keys()
+    assert {"browse_library", "find_metadata_problems", "search_subtitles", "search_metadata_matches",
+            "list_remote_images"} <= tools.keys()
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 

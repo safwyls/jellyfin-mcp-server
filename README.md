@@ -45,6 +45,7 @@ Per-user tools default to `JELLYFIN_USERNAME`. Pass `user` to read or change ano
 - **Fix a wrong match** — search TMDB, TVDB, MusicBrainz and other providers for what an item really is, then apply the right match. Works for movies, series, albums, artists, music videos, collections, books and people.
 - **Edit metadata** — change title, sort name, original title, overview, year, genres, tags, age rating or community rating. Edited fields are locked by default so refreshes don't undo them, and you can lock the whole item. Each edit re-reads the item afterwards and reports any field that changed without being asked.
 - **Refresh metadata** — for an item, series or library: scan for file changes, fill in missing metadata, or replace everything
+- **Set artwork** — list the posters, backdrops, logos and other images that providers offer for an item, or set any of them from an image URL. Useful for hand-made collections ("Christmas Movies") that no provider has artwork for. Jellyfin downloads the image itself, so the URL must be a direct image link the server can reach. A new image replaces the current one of that type; backdrops are added alongside existing ones.
 
 ### Subtitles
 - **Search and download subtitles** for a movie or episode, by language, with exact-file matches ranked first. Needs a subtitle provider plugin such as OpenSubtitles installed in Jellyfin.
@@ -111,11 +112,11 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 
 | Mode | Tools | Count |
 |------|-------|-------|
-| `read-only` | Only tools that read. Nothing on the server or any device can change. | 24 |
-| `standard` *(default)* | Read tools, plus: scans and scheduled tasks; watch state and favorites; playlist and collection editing; metadata edits, refreshes and re-identification; subtitle downloads; and playback control on devices | 43 |
-| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only): server logs, plugins and updates, users and devices, and server restart | 47 |
+| `read-only` | Only tools that read. Nothing on the server or any device can change. | 25 |
+| `standard` *(default)* | Read tools, plus: scans and scheduled tasks; watch state and favorites; playlist and collection editing; metadata edits, refreshes and re-identification; artwork; subtitle downloads; and playback control on devices | 45 |
+| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only): server logs, plugins and updates, users and devices, and server restart | 49 |
 
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `run_scheduled_task` and, in admin mode, `restart_server`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
 ## Running locally
 
