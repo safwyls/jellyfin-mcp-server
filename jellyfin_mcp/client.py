@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import time
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import httpx
@@ -112,7 +114,7 @@ class JellyfinClient:
         timeout: float | None = None,
     ) -> Any:
         """Send a request. ``timeout`` overrides the 30 s default for slow calls."""
-        try:
+        with self._transport_errors(method, path):
             r = await self._client().request(
                 method,
                 path,
@@ -120,6 +122,24 @@ class JellyfinClient:
                 json=json,
                 timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
             )
+
+        if r.is_error:
+            raise error_for_response(r, method, path)
+        if r.status_code == 204 or not r.content:
+            return None
+        try:
+            return r.json()
+        except ValueError as e:
+            raise tool_error(
+                f"Jellyfin returned a non-JSON response for {method} {path}. Is "
+                "JELLYFIN_URL pointing at Jellyfin (and not a login page or proxy)?"
+            ) from e
+
+    @contextlib.contextmanager
+    def _transport_errors(self, method: str, path: str) -> Iterator[None]:
+        """Turn httpx connection/timeout errors into readable ToolErrors."""
+        try:
+            yield
         except httpx.ConnectError as e:
             raise tool_error(
                 f"Can't reach Jellyfin at {self.settings.jellyfin_url} ({e}). Check "
@@ -133,17 +153,17 @@ class JellyfinClient:
         except httpx.HTTPError as e:
             raise tool_error(f"Request to Jellyfin failed ({method} {path}): {e}") from e
 
-        if r.is_error:
-            raise error_for_response(r, method, path)
-        if r.status_code == 204 or not r.content:
-            return None
-        try:
-            return r.json()
-        except ValueError as e:
-            raise tool_error(
-                f"Jellyfin returned a non-JSON response for {method} {path}. Is "
-                "JELLYFIN_URL pointing at Jellyfin (and not a login page or proxy)?"
-            ) from e
+    async def stream_lines(
+        self, path: str, params: dict[str, Any] | None = None, timeout: float = 120.0
+    ) -> AsyncIterator[str]:
+        """Yield a text response line by line without holding the whole body in memory."""
+        with self._transport_errors("GET", path):
+            async with self._client().stream("GET", path, params=params, timeout=timeout) as r:
+                if r.is_error:
+                    await r.aread()
+                    raise error_for_response(r, "GET", path)
+                async for line in r.aiter_lines():
+                    yield line
 
     async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         return await self.request("GET", path, params=params)

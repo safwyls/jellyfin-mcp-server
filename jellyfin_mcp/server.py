@@ -16,6 +16,7 @@ from .client import JellyfinClient, check_connection
 from .config import ConfigError, Settings, load_dotenv_files, load_settings
 from .registry import ToolRegistrar
 from .tools import (
+    admin,
     boxsets,
     browse,
     library,
@@ -85,6 +86,7 @@ def create_server(
         sessions,
         tasks,
         status,
+        admin,
     ):
         module.register(tool, jf)
 
