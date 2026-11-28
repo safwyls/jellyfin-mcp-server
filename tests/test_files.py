@@ -268,6 +268,14 @@ async def test_restore_refuses_when_original_reappeared(jf_files, admin, library
     assert "No trash entry 'nope'" in await call_error(admin, "restore_from_trash", trash_id="nope")
 
 
+async def test_collection_libraries_are_not_file_roots(jf, admin, library):
+    # A boxsets library pointing at a real folder must still never become a file root.
+    jf.get("/Library/VirtualFolders").respond(json=[
+        {"Name": "Collections", "CollectionType": "boxsets", "Locations": ["/media/movies"]},
+    ])
+    assert "None of Jellyfin's library folders are visible" in await call_error(admin, "list_trash")
+
+
 async def test_no_mounted_libraries(jf, admin):
     jf.get("/Library/VirtualFolders").respond(json=[{"Name": "Movies", "Locations": ["/not/mounted"]}])
     jf.get("/Items/x").respond(json={"Id": "x", "Type": "Movie", "Name": "X", "Path": "/not/mounted/x.mkv"})

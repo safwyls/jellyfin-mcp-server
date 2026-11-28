@@ -26,10 +26,11 @@ services:
       # MCP_PORT: "8000"
       # MCP_PATH: "/mcp"
       # File tools (admin mode): only needed if media isn't mounted at Jellyfin's own paths.
-      # JELLYFIN_MCP_PATH_MAP: "/media/movies=/data/movies;/media/shows=/data/shows"
+      # JELLYFIN_MCP_PATH_MAP: "/movies=/data/movies;/tv=/data/tv"
     # File tools (admin mode) need the media folders mounted read-write, ideally at the
-    # same paths the Jellyfin container uses, and the same user as Jellyfin for permissions.
+    # same paths the Jellyfin container uses (list_libraries shows them; /movies and /tv
+    # below are examples), and the same user as Jellyfin for permissions.
     # user: "568:568"
     # volumes:
-    #   - /mnt/tank/media/movies:/media/movies
-    #   - /mnt/tank/media/shows:/media/shows
+    #   - /mnt/tank/media/movies:/movies   # host path : Jellyfin's path
+    #   - /mnt/tank/media/tv:/tv

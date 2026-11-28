@@ -45,6 +45,8 @@ from ..summarize import split_csv, summarize_user_data
 log = logging.getLogger("jellyfin_mcp")
 
 FILE_TYPES = ("Movie", "Episode")
+# Library types that hold Jellyfin's own data (e.g. /config/data/collections), not media files.
+NON_MEDIA_LIBRARY_TYPES = {"boxsets", "playlists"}
 _ITEM_FIELDS = "Path,MediaSources,ProviderIds"
 _MOUNT_HINT = (
     "Mount Jellyfin's media folders into this container read-write at the same paths "
@@ -94,6 +96,8 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         folders = await jf.get("/Library/VirtualFolders") or []
         found = []
         for folder in folders:
+            if (folder.get("CollectionType") or "").lower() in NON_MEDIA_LIBRARY_TYPES:
+                continue
             for location in folder.get("Locations") or []:
                 local = mapper.to_local(location)
                 if os.path.isdir(local):
@@ -405,6 +409,8 @@ def log_mount_status(settings: Settings) -> None:
         return
     mapper = PathMapper(settings.path_map)
     for folder in folders:
+        if (folder.get("CollectionType") or "").lower() in NON_MEDIA_LIBRARY_TYPES:
+            continue
         for location in folder.get("Locations") or []:
             local = mapper.to_local(location)
             if not os.path.isdir(local):
