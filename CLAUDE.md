@@ -14,7 +14,7 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 - `jellyfin_mcp/server.py` — `create_server(settings)`, auth, `/health`, `main()` (the `jellyfin-mcp` command)
 - `jellyfin_mcp/config.py` — `Settings` from env vars, plus `JELLYFIN_MCP_MODE` levels
 - `jellyfin_mcp/client.py` — `JellyfinClient`: maps HTTP errors to readable `ToolError`s, caches the user lookup and server version
-- `jellyfin_mcp/registry.py` — `ToolRegistrar`. Register tools with `@tool("read" | "write" | "admin", destructive=..., idempotent=...)`; the level decides which modes include the tool and sets its MCP annotations
+- `jellyfin_mcp/registry.py` — `ToolRegistrar`. Register tools with `@tool("read" | "write" | "admin", destructive=..., idempotent=..., read_only=...)`. The level decides which modes include the tool and sets its MCP annotations. Admin tools that only read pass `read_only=True`.
 - `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
 - `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
 
@@ -72,6 +72,10 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `play_on_device` | Play/queue/shuffle/instant-mix items on a device |
 | `control_session` | Pause, resume, stop, next, previous, seek, volume on a device |
 | `send_message` | Show a message on a device's screen |
+| `read_server_log` | *(admin)* Tail of a server log, filtered by level/text |
+| `list_plugins` | *(admin)* Installed plugins, status, available updates |
+| `list_users_and_devices` | *(admin)* User accounts and registered devices |
+| `restart_server` | *(admin)* Restart Jellyfin; refuses while someone is playing unless forced |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -90,6 +94,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_06_user_data_collections.spec.md` — watch state, playlist rename/move/instant mix, collections, delete guards
 - `tests/test_07_metadata.spec.md` — metadata audit, identify, edit/lock, refresh, subtitles
 - `tests/test_08_sessions_playback.spec.md` — sessions, remote playback, playback/volume control, messages (needs an open client)
+- `tests/test_09_admin.spec.md` — admin mode gating, logs, plugins, users/devices, restart (run restart last)
 
 ## Transports
 

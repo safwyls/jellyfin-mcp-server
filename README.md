@@ -63,6 +63,13 @@ Devices can be named instead of using session IDs ("pause the Living Room TV"). 
 ### Server Monitoring
 - **Server status** — version info, active sessions (with now-playing), scheduled task states, and recent activity log — all in a single configurable call
 
+### Administration (admin mode only)
+Only registered when `JELLYFIN_MCP_MODE=admin`.
+- **Read server logs** — the end of the newest (or a chosen) log, filtered by minimum level or text, with stack traces kept with their entry. The log is read line by line, so a large log doesn't use much memory.
+- **Plugins** — installed plugins with version and status, and which ones have an update compatible with your server version
+- **Users and devices** — accounts (admin, disabled, remote access, last login) and registered devices (read-only)
+- **Restart server** — refuses while anyone is playing something, unless forced
+
 ## Requirements
 
 - Python 3.11+ (required by FastMCP 4)
@@ -103,7 +110,7 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 |------|-------|
 | `read-only` | Only tools that read. Nothing on the server can change. |
 | `standard` *(default)* | Read tools plus scans, scheduled tasks, watch state and favorites, and playlist and collection editing |
-| `admin` | Everything in `standard`, plus future admin tools (restart, logs, plugins). Currently the same as `standard`. |
+| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only): server logs, plugins and updates, users and devices, and server restart |
 
 Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata` and `run_scheduled_task`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 

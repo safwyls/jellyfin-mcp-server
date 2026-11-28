@@ -43,6 +43,22 @@ async def test_standard_mode_has_all_tools():
     assert WRITE_TOOLS <= tools.keys()
 
 
+ADMIN_TOOLS = {"read_server_log", "list_plugins", "list_users_and_devices", "restart_server"}
+
+
+async def test_admin_tools_only_in_admin_mode():
+    standard = await tool_map("standard")
+    assert not (ADMIN_TOOLS & standard.keys())
+    admin = await tool_map("admin")
+    assert ADMIN_TOOLS <= admin.keys()
+    assert len(admin) == len(standard) + len(ADMIN_TOOLS) == 47
+    # Admin tools that only read are hinted read-only; restart is destructive.
+    for name in ADMIN_TOOLS - {"restart_server"}:
+        assert admin[name].annotations.read_only_hint is True
+    restart = admin["restart_server"].annotations
+    assert (restart.read_only_hint, restart.destructive_hint) == (False, True)
+
+
 async def test_read_only_mode_hides_write_tools():
     tools = await tool_map("read-only")
     assert not (WRITE_TOOLS & tools.keys())
