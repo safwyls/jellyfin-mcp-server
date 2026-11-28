@@ -25,12 +25,19 @@ An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage
 - **Upcoming episodes** — episodes with a future air date
 - **Seasons and episodes** — walk a series season by season, with watch state and missing-episode markers
 
-Per-user tools default to `JELLYFIN_USERNAME`. Pass `user` to use another account's watch state.
+### Watch State and Favorites
+- **Set user data** — mark items played or unplayed, add or remove favorites, and like or dislike items. Takes up to 200 IDs per call. A Series or Season ID applies to all of its episodes, so "mark season 2 watched" is one call.
+
+Per-user tools default to `JELLYFIN_USERNAME`. Pass `user` to read or change another account's watch state.
 
 ### Playlist Management
-- **List, create, and delete playlists**
-- **Modify playlists** — add and remove items in a single operation
-- **Inspect playlist contents** — includes playlist-item IDs needed for removal
+- **List, create, rename, and delete playlists**. Delete checks the item really is a playlist first.
+- **Modify playlists** — add and remove items in a single operation, or move an entry to a new position
+- **Inspect playlist contents** — includes playlist-item IDs needed for removal and reordering
+- **Instant mix** — Jellyfin's auto-generated mix from a song, album, artist, genre or playlist, ready to save as a playlist
+
+### Collections
+- **Create, modify, and delete collections** (Jellyfin "BoxSets"), e.g. "make a Marvel collection". Removing items or deleting a collection never touches the media. List collections with `browse_library(media_type="BoxSet")`, and a collection's contents with `browse_library(library_id=<collection id>)`.
 
 ### Scheduled Tasks
 - **List scheduled tasks** — see all tasks with their current state and progress percentage
@@ -78,10 +85,10 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 | Mode | Tools |
 |------|-------|
 | `read-only` | Only tools that read. Nothing on the server can change. |
-| `standard` *(default)* | Read tools plus scans, scheduled tasks, and playlist create/modify/delete |
+| `standard` *(default)* | Read tools plus scans, scheduled tasks, watch state and favorites, and playlist and collection editing |
 | `admin` | Everything in `standard`, plus future admin tools (restart, logs, plugins). Currently the same as `standard`. |
 
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools like `delete_playlist`, `modify_playlist` and `run_scheduled_task`.
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection` and `run_scheduled_task`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
 ## Usage with Claude Code
 

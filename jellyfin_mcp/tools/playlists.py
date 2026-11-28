@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from ..client import JellyfinClient
+from ..client import JellyfinClient, tool_error
 from ..registry import ToolRegistrar
 from ..summarize import split_csv, summarize_item, summarize_items
 
@@ -99,12 +99,65 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             messages.append(f"Removed {len(remove)} item(s).")
         return " ".join(messages) or "No changes requested."
 
+    @tool("write", idempotent=True)
+    async def rename_playlist(playlist_id: str, name: str) -> str:
+        """Rename a playlist. Needs Jellyfin 10.9 or newer.
+
+        Args:
+            playlist_id: The playlist's Jellyfin ID.
+            name: The new name.
+        """
+        if not name.strip():
+            raise tool_error("The new playlist name is empty.")
+        if not await jf.uses_user_query_routes():
+            version = ".".join(map(str, await jf.server_version()))
+            raise tool_error(f"Renaming playlists needs Jellyfin 10.9 or newer (server runs {version}).")
+        await jf.require_type(playlist_id, "Playlist", "playlist")
+        await jf.post(f"/Playlists/{playlist_id}", json={"Name": name.strip()})
+        return f"Playlist {playlist_id} renamed to '{name.strip()}'."
+
+    @tool("write", idempotent=True)
+    async def move_playlist_item(playlist_id: str, playlist_item_id: str, new_index: int) -> str:
+        """Move one entry to a new position in a playlist.
+
+        Args:
+            playlist_id: The playlist's Jellyfin ID.
+            playlist_item_id: The entry's playlist_item_id from get_playlist_items (not the media item ID).
+            new_index: Zero-based target position (0 = first).
+        """
+        if new_index < 0:
+            raise tool_error("new_index must be 0 or greater (0 is the first position).")
+        await jf.post(f"/Playlists/{playlist_id}/Items/{playlist_item_id}/Move/{new_index}")
+        return f"Moved entry {playlist_item_id} to position {new_index}."
+
+    @tool("read")
+    async def get_instant_mix(item_id: str, limit: int = 50, user: str | None = None) -> dict:
+        """Jellyfin's auto-generated mix of similar music for a song, album, artist, genre or playlist.
+
+        Pass the returned IDs to create_playlist(item_ids=...) to save the mix.
+
+        Args:
+            item_id: ID of the seed song, album, artist, music genre or playlist.
+            limit: Max tracks (default 50).
+            user: Optional Jellyfin username (defaults to the configured user).
+        """
+        data = await jf.get(
+            f"/Items/{item_id}/InstantMix",
+            params={"userId": await jf.user_id(user), "Limit": limit},
+        )
+        return {
+            "total_count": data.get("TotalRecordCount", 0),
+            "items": summarize_items(data.get("Items", [])),
+        }
+
     @tool("write", destructive=True, idempotent=True)
     async def delete_playlist(playlist_id: str) -> str:
-        """Permanently delete a playlist.
+        """Permanently delete a playlist. Refuses if the ID isn't a playlist.
 
         Args:
             playlist_id: The playlist's Jellyfin ID.
         """
+        # DELETE /Items/{id} deletes any item, including media files, so check first.
+        playlist = await jf.require_type(playlist_id, "Playlist", "playlist")
         await jf.delete(f"/Items/{playlist_id}")
-        return f"Playlist {playlist_id} deleted."
+        return f"Playlist {playlist_id} ('{playlist.get('Name', '')}') deleted."

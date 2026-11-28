@@ -155,6 +155,35 @@ class JellyfinClient:
             self._version = parse_version(info.get("Version"))
         return self._version
 
+    async def uses_user_query_routes(self) -> bool:
+        """True on Jellyfin 10.9+, which moved per-user routes from /Users/{id}/... to ?userId=."""
+        return await self.server_version() >= (10, 9)
+
+    async def get_item(
+        self, item_id: str, user: str | None = None, fields: str | None = None
+    ) -> dict:
+        """Fetch one item as seen by a user, using the route this server version supports."""
+        user_id = await self.user_id(user)
+        params: dict[str, Any] = {"Fields": fields} if fields else {}
+        if await self.uses_user_query_routes():
+            return await self.get(f"/Items/{item_id}", params={"userId": user_id, **params})
+        return await self.get(f"/Users/{user_id}/Items/{item_id}", params=params)
+
+    async def require_type(self, item_id: str, expected: str, what: str) -> dict:
+        """Fetch an item and refuse to continue unless its Type is ``expected``.
+
+        Guards destructive calls like DELETE /Items/{id}, which would otherwise delete
+        whatever the ID points at, including media files on disk.
+        """
+        item = await self.get_item(item_id)
+        actual = item.get("Type", "unknown")
+        if actual != expected:
+            raise tool_error(
+                f"Refusing: {item_id} is a {actual} ('{item.get('Name', '')}'), not a {what}. "
+                f"Check the ID."
+            )
+        return item
+
     # -- users ---------------------------------------------------------------
 
     async def _list_users(self) -> list[dict]:
