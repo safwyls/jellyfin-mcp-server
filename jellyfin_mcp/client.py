@@ -201,6 +201,15 @@ class JellyfinClient:
             return await self.get(f"/Items/{item_id}", params={"userId": user_id, **params})
         return await self.get(f"/Users/{user_id}/Items/{item_id}", params=params)
 
+    async def items(self, params: dict[str, Any], user: str | None = None) -> dict:
+        """GET /Items as a user. Use this for every item listing, never a bare GET /Items.
+
+        Without userId, Jellyfin 12 answers /Items with the wrong set (top-level folders and
+        collections) and ignores IncludeItemTypes, so listings silently come back short.
+        An explicit userId in ``params`` wins over ``user``.
+        """
+        return await self.get("/Items", params={"userId": await self.user_id(user), **params})
+
     async def require_type(self, item_id: str, expected: str, what: str) -> dict:
         """Fetch an item and refuse to continue unless its Type is ``expected``.
 

@@ -45,7 +45,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         }
         if media_type:
             params["IncludeItemTypes"] = media_type
-        return _page(await jf.get("/Items", params=params))
+        return _page(await jf.items(params))
 
     @tool("read")
     async def get_item_details(item_id: str, user: str | None = None) -> dict:
@@ -160,7 +160,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             filters.append("IsFavorite")
         if filters:
             params["Filters"] = ",".join(filters)
-        return _page(await jf.get("/Items", params=params))
+        return _page(await jf.items(params))
 
     @tool("read")
     async def get_recent_items(
@@ -182,7 +182,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         }
         if media_type:
             params["IncludeItemTypes"] = media_type
-        return _page(await jf.get("/Items", params=params))
+        return _page(await jf.items(params))
 
     @tool("read")
     async def get_similar_items(item_id: str, limit: int = 10) -> list[dict]:
@@ -192,7 +192,9 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             item_id: The item's Jellyfin ID.
             limit: Max results (default 10).
         """
-        data = await jf.get(f"/Items/{item_id}/Similar", params={"Limit": limit})
+        data = await jf.get(
+            f"/Items/{item_id}/Similar", params={"userId": await jf.user_id(), "Limit": limit}
+        )
         return summarize_items(data.get("Items", []))
 
     @tool("read")
@@ -219,7 +221,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         }
         if media_type:
             params["IncludeItemTypes"] = media_type
-        return _page(await jf.get("/Items", params=params))
+        return _page(await jf.items(params))
 
     @tool("read")
     async def list_genres(
