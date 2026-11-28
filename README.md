@@ -117,35 +117,15 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 
 Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `run_scheduled_task` and, in admin mode, `restart_server`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
-## Usage with Claude Code
-
-The repository includes a `.mcp.json` that registers the server automatically. Just open Claude Code in the project directory and restart — the tools will be available immediately.
-
-To use this server from a different project, add it to that project's `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "jellyfin": {
-      "type": "stdio",
-      "command": "uv",
-      "args": ["run", "--project", "/path/to/jellyfin-mcp-server", "jellyfin-mcp"]
-    }
-  }
-}
-```
-
-> Upgrading from 0.1: the server is now a package with a `jellyfin-mcp` command, and `jellyfin_mcp.py` is gone. Change `python jellyfin_mcp.py` to `jellyfin-mcp` (or `python -m jellyfin_mcp`) in any existing config.
-
-## Usage with other MCP clients
-
-Run the server directly:
+## Running locally
 
 ```bash
 uv run jellyfin-mcp
 ```
 
-The server communicates over stdio using the MCP protocol by default.
+The server talks MCP over stdio by default, so an MCP client normally starts it for you. [Connecting a client](#connecting-a-client) shows where each client's config goes, both for a local install and for a server running on Docker or TrueNAS.
+
+> Upgrading from 0.1: the server is now a package with a `jellyfin-mcp` command, and `jellyfin_mcp.py` is gone. Change `python jellyfin_mcp.py` to `jellyfin-mcp` (or `python -m jellyfin_mcp`) in any existing config.
 
 ## Development
 
@@ -213,9 +193,29 @@ If Jellyfin also runs as a TrueNAS app, use the NAS's LAN IP plus the web port s
 
 To update after a new image is published, open the app in **Apps** and choose **Update** (or edit and save it), so TrueNAS pulls the new `latest` image.
 
-### Connecting a client
+## Connecting a client
 
-Claude Code (`.mcp.json` in any project, or `claude mcp add`):
+The examples use `http://truenas.local:8000/mcp`. Replace it with your server's address and port. Replace `your-long-random-token` with the container's `MCP_AUTH_TOKEN`. A wrong or missing token makes the client report a 401 (`Unauthorized`) error.
+
+### Claude Code
+
+Claude Code reads MCP servers from three places, depending on the scope:
+
+| Scope | Where it's stored | Who sees it |
+|-------|-------------------|-------------|
+| `local` *(default for `claude mcp add`)* | `~/.claude.json`, under the current project | Only you, only in this project |
+| `project` | `.mcp.json` at the project's root folder | Everyone who opens the project; meant to be committed |
+| `user` | `~/.claude.json` | Only you, in every project |
+
+`~/.claude.json` is in your home folder, which is `C:\Users\<you>\.claude.json` on Windows. Let `claude mcp add` write it rather than editing it by hand.
+
+**Server on Docker/TrueNAS.** To use it from every project, run:
+
+```bash
+claude mcp add --scope user --transport http jellyfin http://truenas.local:8000/mcp --header "Authorization: Bearer your-long-random-token"
+```
+
+To share it with a project instead, create `.mcp.json` in that project's root folder. Leave the token out of the file: `${JELLYFIN_MCP_TOKEN}` is read from an environment variable, so the file can be committed safely.
 
 ```json
 {
@@ -223,17 +223,84 @@ Claude Code (`.mcp.json` in any project, or `claude mcp add`):
     "jellyfin": {
       "type": "http",
       "url": "http://truenas.local:8000/mcp",
-      "headers": { "Authorization": "Bearer your-long-random-token" }
+      "headers": { "Authorization": "Bearer ${JELLYFIN_MCP_TOKEN}" }
     }
   }
 }
 ```
 
+**Local install (stdio).** This repo's own `.mcp.json` already registers the server, so opening Claude Code in this folder is enough. It reads `JELLYFIN_*` from `.env` in the repo folder. To use the local install from any project:
+
 ```bash
-claude mcp add --transport http jellyfin http://truenas.local:8000/mcp --header "Authorization: Bearer your-long-random-token"
+claude mcp add --scope user jellyfin -- uv run --project /path/to/jellyfin-mcp-server jellyfin-mcp
 ```
 
-For a client that only speaks stdio, bridge it with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote): `npx mcp-remote http://truenas.local:8000/mcp --allow-http --header "Authorization: Bearer ..."`.
+The `.env` file in `/path/to/jellyfin-mcp-server` is still used, whichever project you run Claude Code from.
+
+**Check the connection** with `claude mcp list`, which shows Connected or Failed to connect for each server. Inside a session, use `/mcp`.
+
+### Claude Desktop
+
+Claude Desktop reads `claude_desktop_config.json`:
+
+| OS | Location |
+|----|----------|
+| Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
+| macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+
+To open it from the app, use **Settings** (from the Claude menu) → **Developer** → **Edit Config**. If the file already has an `mcpServers` block, add the `jellyfin` entry inside it. After saving, quit Claude Desktop completely (including from the system tray or menu bar) and start it again.
+
+> Microsoft Store installs of Claude Desktop have been reported to read a copy of this file under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\` instead. If your changes have no effect, check there.
+
+The config file starts local programs (stdio servers), so a server on Docker/TrueNAS needs a small bridge.
+
+**Server on Docker/TrueNAS** — via [`mcp-remote`](https://github.com/geelen/mcp-remote). This needs [Node.js](https://nodejs.org/) 18 or newer installed on the computer running Claude Desktop.
+
+```json
+{
+  "mcpServers": {
+    "jellyfin": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote", "http://truenas.local:8000/mcp",
+        "--allow-http",
+        "--header", "Authorization:${AUTH_HEADER}"
+      ],
+      "env": { "AUTH_HEADER": "Bearer your-long-random-token" }
+    }
+  }
+}
+```
+
+`--allow-http` lets `mcp-remote` use plain `http://` on your LAN. Put the token in `env` exactly as shown, with no space after `Authorization:`: Claude Desktop on Windows mangles arguments that contain spaces.
+
+**Local install (stdio).** No Node.js needed. Use the full path to `uv` (find it with `where.exe uv` on Windows or `which uv` on macOS), because Claude Desktop may not see your shell's `PATH`. In JSON, Windows paths need doubled backslashes:
+
+```json
+{
+  "mcpServers": {
+    "jellyfin": {
+      "command": "C:\\Users\\you\\.local\\bin\\uv.exe",
+      "args": ["run", "--project", "C:\\Users\\you\\jellyfin-mcp-server", "jellyfin-mcp"],
+      "env": {
+        "JELLYFIN_URL": "http://192.168.1.50:8096",
+        "JELLYFIN_API_KEY": "your-api-key",
+        "JELLYFIN_USERNAME": "your-username"
+      }
+    }
+  }
+}
+```
+
+The `env` block can be left out if `.env` in the repo folder already has these values.
+
+**Why not "custom connectors"?** Claude's **Customize → Connectors → Add custom connector** connects to the server from Anthropic's cloud, not from your computer. It needs a server that is publicly reachable over HTTPS on port 443, so it can't reach a LAN-only address like `http://truenas.local:8000`. Use the config file above instead.
+
+### Other MCP clients
+
+- **Clients that support streamable HTTP and custom headers:** point them at `http://truenas.local:8000/mcp` with the header `Authorization: Bearer your-long-random-token`.
+- **Clients that only start local programs:** use the same `mcp-remote` bridge as Claude Desktop: `npx -y mcp-remote http://truenas.local:8000/mcp --allow-http --header "Authorization: Bearer your-long-random-token"`.
+- **Local install:** have the client run `uv run --project /path/to/jellyfin-mcp-server jellyfin-mcp`.
 
 ## License
 
