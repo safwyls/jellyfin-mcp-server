@@ -15,7 +15,18 @@ from starlette.responses import JSONResponse
 from .client import JellyfinClient, check_connection
 from .config import ConfigError, Settings, load_dotenv_files, load_settings
 from .registry import ToolRegistrar
-from .tools import boxsets, browse, library, playlists, shows, status, tasks, userdata
+from .tools import (
+    boxsets,
+    browse,
+    library,
+    metadata,
+    playlists,
+    shows,
+    status,
+    subtitles,
+    tasks,
+    userdata,
+)
 
 log = logging.getLogger("jellyfin_mcp")
 
@@ -60,7 +71,18 @@ def create_server(
 
     jf = JellyfinClient(settings, transport=http_transport)
     tool = ToolRegistrar(mcp, settings)
-    for module in (library, browse, shows, userdata, playlists, boxsets, tasks, status):
+    for module in (
+        library,
+        browse,
+        shows,
+        userdata,
+        playlists,
+        boxsets,
+        metadata,
+        subtitles,
+        tasks,
+        status,
+    ):
         module.register(tool, jf)
 
     log.info(

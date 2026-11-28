@@ -109,9 +109,17 @@ class JellyfinClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any = None,
+        timeout: float | None = None,
     ) -> Any:
+        """Send a request. ``timeout`` overrides the 30 s default for slow calls."""
         try:
-            r = await self._client().request(method, path, params=params, json=json)
+            r = await self._client().request(
+                method,
+                path,
+                params=params,
+                json=json,
+                timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
+            )
         except httpx.ConnectError as e:
             raise tool_error(
                 f"Can't reach Jellyfin at {self.settings.jellyfin_url} ({e}). Check "
@@ -141,9 +149,13 @@ class JellyfinClient:
         return await self.request("GET", path, params=params)
 
     async def post(
-        self, path: str, json: Any = None, params: dict[str, Any] | None = None
+        self,
+        path: str,
+        json: Any = None,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> Any:
-        return await self.request("POST", path, params=params, json=json)
+        return await self.request("POST", path, params=params, json=json, timeout=timeout)
 
     async def delete(self, path: str, params: dict[str, Any] | None = None) -> Any:
         return await self.request("DELETE", path, params=params)
