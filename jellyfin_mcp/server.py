@@ -21,6 +21,7 @@ from .tools import (
     library,
     metadata,
     playlists,
+    sessions,
     shows,
     status,
     subtitles,
@@ -35,6 +36,7 @@ Tools for one Jellyfin media server. IDs come from list/search/browse tools; nev
 Use browse_library for filtered listings (genre, person, studio, year, watched, favorites),
 search_media for keyword lookups, and the shows tools for seasons, episodes and next-up.
 Per-user tools default to the server's configured user; pass `user` to act for another one.
+To play or control something on a device, call list_sessions first and use its session ID or device name.
 """
 
 
@@ -80,6 +82,7 @@ def create_server(
         boxsets,
         metadata,
         subtitles,
+        sessions,
         tasks,
         status,
     ):
