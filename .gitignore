@@ -5,3 +5,4 @@ __pycache__/
 .claude/
 CLAUDE.local.md
 upload-to-remote.sh
+.pytest_cache/

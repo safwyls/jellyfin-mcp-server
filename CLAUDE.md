@@ -9,6 +9,19 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 3. Copy `.env.example` to `.env` and fill in your server URL, API key, and username
 4. If using Claude Code, the `.mcp.json` registers the server automatically on restart
 
+## Code layout
+
+- `jellyfin_mcp/server.py` — `create_server(settings)`, auth, `/health`, `main()` (the `jellyfin-mcp` command)
+- `jellyfin_mcp/config.py` — `Settings` from env vars, plus `JELLYFIN_MCP_MODE` levels
+- `jellyfin_mcp/client.py` — `JellyfinClient`: maps HTTP errors to readable `ToolError`s, caches the user lookup and server version
+- `jellyfin_mcp/registry.py` — `ToolRegistrar`. Register tools with `@tool("read" | "write" | "admin", destructive=..., idempotent=...)`; the level decides which modes include the tool and sets its MCP annotations
+- `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
+- `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
+
+Built on FastMCP 4 (MCP Python SDK v2). Use the SDK's snake_case field names (`read_only_hint`, `structured_content`, ...), not the old camelCase ones. CI runs with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`. Raise expected failures with `client.tool_error(...)`: it logs the reason once, which FastMCP 4's own error log line leaves out.
+
+New tools go in the matching `tools/` module with the right level, and get a test in `tests/test_tools.py`. Check routes against the server's `/api-docs/openapi.json`. Jellyfin 10.9 moved several per-user routes, so use `jf.server_version()` where a route differs (see `get_item_details`).
+
 ## Available Tools
 
 | Tool | Description |
@@ -16,11 +29,20 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 | `list_libraries` | List all libraries with IDs, names, types, and paths |
 | `scan_all_libraries` | Trigger a full rescan of all libraries |
 | `scan_library` | Rescan a specific library by ID |
+| `get_library_stats` | Item totals by type and per-library counts |
 | `search_media` | Search by name/keyword with optional type filter and pagination |
-| `get_item_details` | Get full details for a specific item |
-| `browse_library` | Browse items with sorting and pagination |
+| `get_item_details` | Get full details for a specific item, including streams and watch state |
+| `browse_library` | Browse with filters (genre, person, studio, year, rating, played, favorites), sorting and pagination |
 | `get_recent_items` | Get recently added items (newest first) |
 | `get_similar_items` | Find items similar to a given item |
+| `get_continue_watching` | In-progress items, most recently played first |
+| `list_genres` | Genre names/IDs, optionally scoped to a library or type |
+| `search_people` | Find actors, directors, etc. by name |
+| `find_media_by_quality` | Filter videos by resolution, codec, HDR, audio, subtitles |
+| `get_next_up` | Next episode to watch per show |
+| `get_upcoming_episodes` | Episodes with a future air date |
+| `get_seasons` | Seasons of a series |
+| `get_episodes` | Episodes of a series or season |
 | `list_playlists` | List all playlists |
 | `create_playlist` | Create a playlist with optional initial items |
 | `get_playlist_items` | List items in a playlist (includes IDs needed for removal) |
@@ -32,7 +54,9 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 
 ## Testing
 
-After making code changes, run the relevant impacted test specs against the live server to verify correctness. Test specs are in `tests/` and organized by tool category:
+Run the unit tests after every change: `uv run pytest -q`. They mock Jellyfin with respx and need no server.
+
+Also run the relevant live test specs against the real server to verify correctness. Test specs are in `tests/` and organized by tool category:
 
 - `tests/test_01_libraries.spec.md` — library listing and scanning
 - `tests/test_02_search_browse.spec.md` — search, browse, details, recent, similar
@@ -42,8 +66,8 @@ After making code changes, run the relevant impacted test specs against the live
 
 ## Transports
 
-`MCP_TRANSPORT` selects `stdio` (default) or `http`. The Docker image (`Dockerfile`, `compose.yaml`) runs `http` on port 8000 at `/mcp`. When `MCP_AUTH_TOKEN` is set, HTTP clients must send `Authorization: Bearer <token>`. `GET /health` is unauthenticated. See the README's "Running over the network" section.
+`JELLYFIN_MCP_MODE` (`read-only`, `standard`, `admin`) selects which tool levels are registered. `MCP_TRANSPORT` selects `stdio` (default) or `http`. The Docker image (`Dockerfile`, `compose.yaml`) runs `http` on port 8000 at `/mcp`. When `MCP_AUTH_TOKEN` is set, HTTP clients must send `Authorization: Bearer <token>`. `GET /health` is unauthenticated. See the README's "Running over the network" section.
 
 ## Authentication
 
-This server uses API key authentication (not user tokens). The `JELLYFIN_USERNAME` is resolved to a user ID at startup via the `/Users` endpoint, which is needed for user-scoped operations like playlists.
+This server uses API key authentication (not user tokens). The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists.

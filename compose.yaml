@@ -21,6 +21,7 @@ services:
       # Generate one with: openssl rand -hex 32
       MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN}
       # Optional:
+      # JELLYFIN_MCP_MODE: "read-only"  # read-only | standard (default) | admin
       # JELLYFIN_VERIFY_SSL: "false"   # only for https Jellyfin with a self-signed cert
       # MCP_PORT: "8000"
       # MCP_PATH: "/mcp"

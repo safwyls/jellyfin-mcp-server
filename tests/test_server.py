@@ -1,0 +1,89 @@
+"""Mode filtering, tool hints, auth and the health route."""
+
+import pytest
+from fastmcp import Client
+from starlette.testclient import TestClient
+
+from jellyfin_mcp.server import StaticBearerVerifier, create_server
+
+from .conftest import make_settings
+
+WRITE_TOOLS = {
+    "scan_all_libraries",
+    "scan_library",
+    "create_playlist",
+    "modify_playlist",
+    "delete_playlist",
+    "run_scheduled_task",
+}
+
+
+async def tool_map(mode: str) -> dict:
+    async with Client(create_server(make_settings(JELLYFIN_MCP_MODE=mode))) as c:
+        return {t.name: t for t in await c.list_tools()}
+
+
+async def test_standard_mode_has_all_tools():
+    tools = await tool_map("standard")
+    assert len(tools) == 25
+    assert WRITE_TOOLS <= tools.keys()
+
+
+async def test_read_only_mode_hides_write_tools():
+    tools = await tool_map("read-only")
+    assert not (WRITE_TOOLS & tools.keys())
+    assert {"browse_library", "find_media_by_quality", "server_status"} <= tools.keys()
+    assert all(t.annotations.read_only_hint for t in tools.values())
+
+
+async def test_annotations():
+    tools = await tool_map("standard")
+    assert tools["search_media"].annotations.read_only_hint is True
+    delete = tools["delete_playlist"].annotations
+    assert (delete.read_only_hint, delete.destructive_hint) == (False, True)
+    scan = tools["scan_library"].annotations
+    assert (scan.destructive_hint, scan.idempotent_hint) == (False, True)
+    assert all(t.annotations.open_world_hint is False for t in tools.values())
+
+
+async def test_annotations_on_the_wire_use_spec_names():
+    """Clients receive the MCP spec's camelCase JSON keys, whatever the Python names."""
+    tools = await tool_map("standard")
+    wire = tools["delete_playlist"].annotations.model_dump(by_alias=True, exclude_none=True)
+    assert wire == {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
+
+
+async def test_bearer_verifier():
+    v = StaticBearerVerifier("s3cret")
+    assert await v.verify_token("s3cret") is not None
+    assert await v.verify_token("wrong") is None
+    assert await v.verify_token("") is None
+
+
+@pytest.fixture
+def http_app():
+    settings = make_settings(MCP_TRANSPORT="http", MCP_AUTH_TOKEN="s3cret")
+    app = create_server(settings).http_app(path=settings.path)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_health_is_open(http_app):
+    r = http_app.get("/health")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}])
+def test_mcp_endpoint_requires_token(http_app, headers):
+    r = http_app.post(
+        "/mcp",
+        json={},
+        headers={"Accept": "application/json, text/event-stream", **headers},
+    )
+    assert r.status_code == 401
+
+
+def test_stdio_mode_has_no_auth():
+    settings = make_settings(MCP_AUTH_TOKEN="s3cret")  # transport defaults to stdio
+    assert create_server(settings).auth is None
