@@ -40,6 +40,10 @@ After making code changes, run the relevant impacted test specs against the live
 - `tests/test_04_scheduled_tasks.spec.md` — scheduled task listing and triggering
 - `tests/test_05_server_status.spec.md` — server status sections
 
+## Transports
+
+`MCP_TRANSPORT` selects `stdio` (default) or `http`. The Docker image (`Dockerfile`, `compose.yaml`) runs `http` on port 8000 at `/mcp`. When `MCP_AUTH_TOKEN` is set, HTTP clients must send `Authorization: Bearer <token>`. `GET /health` is unauthenticated. See the README's "Running over the network" section.
+
 ## Authentication
 
 This server uses API key authentication (not user tokens). The `JELLYFIN_USERNAME` is resolved to a user ID at startup via the `/Users` endpoint, which is needed for user-scoped operations like playlists.

@@ -1,6 +1,7 @@
 """Jellyfin MCP Server — curated tools for managing Jellyfin from Claude Code."""
 
 import asyncio
+import hmac
 import os
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,9 @@ from typing import Any
 import httpx
 from dotenv import load_dotenv
 from fastmcp import FastMCP
+from fastmcp.server.auth import AccessToken, TokenVerifier
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -31,7 +35,47 @@ AUTH_HEADER = (
     f'DeviceId="jellyfin-mcp", Device="Jellyfin MCP Server"'
 )
 
-mcp = FastMCP("jellyfin")
+# Transport settings. "stdio" (default) is for local clients that spawn the
+# process; "http" serves streamable HTTP over the network (e.g. in Docker).
+MCP_TRANSPORT = os.environ.get("MCP_TRANSPORT", "stdio").strip().lower()
+MCP_HOST = os.environ.get("MCP_HOST", "0.0.0.0")
+MCP_PORT = int(os.environ.get("MCP_PORT", "8000"))
+MCP_PATH = os.environ.get("MCP_PATH", "/mcp")
+# Optional shared secret. When set, HTTP clients must send
+# "Authorization: Bearer <token>". Strongly recommended when serving over a network.
+MCP_AUTH_TOKEN = os.environ.get("MCP_AUTH_TOKEN", "")
+# Set to "false" if JELLYFIN_URL is https with a self-signed certificate.
+JELLYFIN_VERIFY_SSL = os.environ.get("JELLYFIN_VERIFY_SSL", "true").strip().lower() not in (
+    "0", "false", "no", "off"
+)
+
+
+class _StaticBearerVerifier(TokenVerifier):
+    """Accepts a single shared bearer token, compared in constant time."""
+
+    def __init__(self, token: str):
+        super().__init__()
+        self._token = token
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        if hmac.compare_digest(token.encode(), self._token.encode()):
+            return AccessToken(token=token, client_id="jellyfin-mcp-client", scopes=[])
+        return None
+
+
+_auth = (
+    _StaticBearerVerifier(MCP_AUTH_TOKEN)
+    if MCP_TRANSPORT != "stdio" and MCP_AUTH_TOKEN
+    else None
+)
+
+mcp = FastMCP("jellyfin", auth=_auth)
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(_request: Request) -> JSONResponse:
+    """Unauthenticated liveness check for Docker / TrueNAS health checks."""
+    return JSONResponse({"status": "ok"})
 
 # ---------------------------------------------------------------------------
 # HTTP helpers
@@ -47,6 +91,7 @@ def _get_client() -> httpx.AsyncClient:
             base_url=JELLYFIN_URL,
             headers={"Authorization": AUTH_HEADER},
             timeout=30.0,
+            verify=JELLYFIN_VERIFY_SSL,
         )
     return _client
 
@@ -566,4 +611,16 @@ async def server_status(include: str = "info") -> dict:
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    mcp.run()
+    if MCP_TRANSPORT == "stdio":
+        mcp.run()
+    elif MCP_TRANSPORT in ("http", "streamable-http", "sse"):
+        if not MCP_AUTH_TOKEN:
+            print(
+                "WARNING: MCP_AUTH_TOKEN is not set; the MCP endpoint is open to "
+                "anyone who can reach it on the network."
+            )
+        mcp.run(transport=MCP_TRANSPORT, host=MCP_HOST, port=MCP_PORT, path=MCP_PATH)
+    else:
+        raise RuntimeError(
+            f"Unsupported MCP_TRANSPORT '{MCP_TRANSPORT}'. Use stdio, http, or sse."
+        )
