@@ -39,6 +39,15 @@ Per-user tools default to `JELLYFIN_USERNAME`. Pass `user` to read or change ano
 ### Collections
 - **Create, modify, and delete collections** (Jellyfin "BoxSets"), e.g. "make a Marvel collection". Removing items or deleting a collection never touches the media. List collections with `browse_library(media_type="BoxSet")`, and a collection's contents with `browse_library(library_id=<collection id>)`.
 
+### Metadata Maintenance
+- **Find metadata problems** — audits a library for unidentified items (no provider IDs), missing overviews, posters or genres, duplicates (same provider ID, or same name and year), and missing episodes
+- **Fix a wrong match** — search TMDB, TVDB, MusicBrainz and other providers for what an item really is, then apply the right match. Works for movies, series, albums, artists, music videos, collections, books and people.
+- **Edit metadata** — change title, sort name, original title, overview, year, genres, tags, age rating or community rating. Edited fields are locked by default so refreshes don't undo them, and you can lock the whole item. Each edit re-reads the item afterwards and reports any field that changed without being asked.
+- **Refresh metadata** — for an item, series or library: scan for file changes, fill in missing metadata, or replace everything
+
+### Subtitles
+- **Search and download subtitles** for a movie or episode, by language, with exact-file matches ranked first. Needs a subtitle provider plugin such as OpenSubtitles installed in Jellyfin.
+
 ### Scheduled Tasks
 - **List scheduled tasks** — see all tasks with their current state and progress percentage
 - **Run tasks on demand** — trigger any scheduled task immediately (library scans, lyrics downloads, etc.)
@@ -88,7 +97,7 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 | `standard` *(default)* | Read tools plus scans, scheduled tasks, watch state and favorites, and playlist and collection editing |
 | `admin` | Everything in `standard`, plus future admin tools (restart, logs, plugins). Currently the same as `standard`. |
 
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection` and `run_scheduled_task`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata` and `run_scheduled_task`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
 ## Usage with Claude Code
 

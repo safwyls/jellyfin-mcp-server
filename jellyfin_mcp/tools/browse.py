@@ -6,11 +6,11 @@ from typing import Any
 
 from ..client import JellyfinClient
 from ..media_info import QualityFilter, item_streams, summarize_streams
+from ..paging import ScanStats, iter_items
 from ..registry import ToolRegistrar
 from ..summarize import split_csv, summarize_item, summarize_items
 
 _LIST_FIELDS = "Overview,DateCreated"
-_QUALITY_PAGE_SIZE = 200
 
 
 def _page(data: dict) -> dict:
@@ -335,34 +335,21 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             base["ParentId"] = library_id
 
         matches: list[dict] = []
-        fetched = 0  # items fetched from the server (drives paging)
-        inspected = 0  # items actually checked against the filter
-        total = 0
-        done = False
-        while not done and fetched < max_scan:
-            page_size = min(_QUALITY_PAGE_SIZE, max_scan - fetched)
-            data = await jf.get("/Items", params={**base, "StartIndex": fetched, "Limit": page_size})
-            items = data.get("Items", [])
-            total = data.get("TotalRecordCount", total)
-            fetched += len(items)
-            for item in items:
-                inspected += 1
-                streams = item_streams(item)
-                if streams and qf.matches(streams):
-                    entry = summarize_item(item)
-                    entry.update(summarize_streams(streams))
-                    matches.append(entry)
-                    if len(matches) >= limit:
-                        done = True
-                        break
-            if not items or fetched >= total:
-                break
+        stats = ScanStats()
+        async for item in iter_items(jf, base, max_scan, stats):
+            streams = item_streams(item)
+            if streams and qf.matches(streams):
+                entry = summarize_item(item)
+                entry.update(summarize_streams(streams))
+                matches.append(entry)
+                if len(matches) >= limit:
+                    break
 
         return {
-            "total_items": total,
-            "inspected": inspected,
+            "total_items": stats.total,
+            "inspected": stats.inspected,
             # False when stopped early by `limit` or `max_scan`: more matches may exist.
-            "complete": inspected >= total,
+            "complete": stats.complete,
             "match_count": len(matches),
             "items": matches,
         }

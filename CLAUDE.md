@@ -24,6 +24,8 @@ New tools go in the matching `tools/` module with the right level, and get a uni
 
 `DELETE /Items/{id}` deletes whatever the ID is, including media files on disk. Any tool that calls it must first check the item's type with `jf.require_type(...)` (see `delete_playlist`, `delete_collection`).
 
+`POST /Items/{id}` replaces the item with the posted copy, so a field missing from the GET can be wiped. `update_item_metadata` GETs with every editable field (`_EDIT_FIELDS`, including `Settings` for locks and the forced sort name), then re-reads the item and reports `unexpected_changes`. Keep both if you touch it. Tools that scan a whole library should use `paging.iter_items`.
+
 ## Available Tools
 
 | Tool | Description |
@@ -57,6 +59,13 @@ New tools go in the matching `tools/` module with the right level, and get a uni
 | `create_collection` | Create a collection (BoxSet) with optional items |
 | `modify_collection` | Add and/or remove collection items |
 | `delete_collection` | Delete a collection (refuses non-collections; media untouched) |
+| `refresh_item_metadata` | Refresh an item/series/library: scan, fill missing, or replace all |
+| `search_metadata_matches` | Search providers for what an item really is |
+| `apply_metadata_match` | Re-identify an item as a chosen provider match |
+| `update_item_metadata` | Edit metadata fields, locking edited fields; reports unexpected changes |
+| `find_metadata_problems` | Audit for unidentified items, missing overview/poster/genres, duplicates, missing episodes |
+| `search_subtitles` | Search subtitle providers for a movie or episode |
+| `download_subtitle` | Download a subtitle from search_subtitles |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -73,6 +82,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_04_scheduled_tasks.spec.md` — scheduled task listing and triggering
 - `tests/test_05_server_status.spec.md` — server status sections
 - `tests/test_06_user_data_collections.spec.md` — watch state, playlist rename/move/instant mix, collections, delete guards
+- `tests/test_07_metadata.spec.md` — metadata audit, identify, edit/lock, refresh, subtitles
 
 ## Transports
 

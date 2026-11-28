@@ -20,8 +20,13 @@ WRITE_TOOLS = {
     "create_collection",
     "modify_collection",
     "delete_collection",
+    "refresh_item_metadata",
+    "apply_metadata_match",
+    "update_item_metadata",
+    "download_subtitle",
     "run_scheduled_task",
 }
+READ_TOOL_COUNT = 23
 
 
 async def tool_map(mode: str) -> dict:
@@ -31,16 +36,15 @@ async def tool_map(mode: str) -> dict:
 
 async def test_standard_mode_has_all_tools():
     tools = await tool_map("standard")
-    assert len(tools) == 32
+    assert len(tools) == READ_TOOL_COUNT + len(WRITE_TOOLS) == 39
     assert WRITE_TOOLS <= tools.keys()
-    assert len(tools) - len(WRITE_TOOLS) == 20  # read tools
 
 
 async def test_read_only_mode_hides_write_tools():
     tools = await tool_map("read-only")
     assert not (WRITE_TOOLS & tools.keys())
-    assert len(tools) == 20
-    assert {"browse_library", "find_media_by_quality", "server_status", "get_instant_mix"} <= tools.keys()
+    assert len(tools) == READ_TOOL_COUNT
+    assert {"browse_library", "find_metadata_problems", "search_subtitles", "search_metadata_matches"} <= tools.keys()
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 
