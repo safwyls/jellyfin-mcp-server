@@ -38,6 +38,8 @@ class Settings:
     port: int = 8000
     path: str = "/mcp"
     auth_token: str = ""
+    # (jellyfin_prefix, local_prefix) pairs for the file tools; empty = same paths.
+    path_map: tuple[tuple[str, str], ...] = ()
 
     @property
     def enabled_levels(self) -> frozenset[str]:
@@ -51,6 +53,27 @@ def load_dotenv_files() -> None:
     """
     load_dotenv(Path(__file__).resolve().parent.parent / ".env")
     load_dotenv(Path.cwd() / ".env")
+
+
+def parse_path_map(value: str) -> tuple[tuple[str, str], ...]:
+    """'/media/movies=/mnt/movies;/media/tv=/mnt/tv' -> (('/media/movies', '/mnt/movies'), ...).
+
+    Maps the paths Jellyfin reports to where the same folders are mounted in this
+    container. Entries are separated by ';' (paths may contain commas).
+    """
+    pairs = []
+    for entry in (part.strip() for part in value.split(";")):
+        if not entry:
+            continue
+        if "=" not in entry:
+            raise ConfigError(
+                f"JELLYFIN_MCP_PATH_MAP entry '{entry}' needs the form jellyfin_path=local_path"
+            )
+        jellyfin_prefix, local_prefix = (p.strip() for p in entry.split("=", 1))
+        if not jellyfin_prefix or not local_prefix:
+            raise ConfigError(f"JELLYFIN_MCP_PATH_MAP entry '{entry}' has an empty side")
+        pairs.append((jellyfin_prefix.replace("\\", "/").rstrip("/") or "/", local_prefix))
+    return tuple(pairs)
 
 
 def load_settings(env: dict[str, str] | None = None) -> Settings:
@@ -91,7 +114,10 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
     except ValueError as e:
         raise ConfigError(f"MCP_PORT must be a number (got '{env.get('MCP_PORT')}')") from e
 
+    path_map = parse_path_map(env.get("JELLYFIN_MCP_PATH_MAP", ""))
+
     return Settings(
+        path_map=path_map,
         jellyfin_url=url,
         jellyfin_api_key=api_key,
         jellyfin_username=username,

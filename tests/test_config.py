@@ -36,6 +36,16 @@ def test_invalid_values_rejected(bad):
         load_settings({**BASE, key: value})
 
 
+def test_path_map_parsing():
+    s = load_settings({**BASE, "JELLYFIN_MCP_PATH_MAP": " /media/movies/ = /mnt/a, b ; \\data\\tv=/mnt/tv ;"})
+    assert s.path_map == (("/media/movies", "/mnt/a, b"), ("/data/tv", "/mnt/tv"))
+    assert load_settings(BASE).path_map == ()
+    with pytest.raises(ConfigError, match="jellyfin_path=local_path"):
+        load_settings({**BASE, "JELLYFIN_MCP_PATH_MAP": "/media/movies"})
+    with pytest.raises(ConfigError, match="empty side"):
+        load_settings({**BASE, "JELLYFIN_MCP_PATH_MAP": "=/mnt/x"})
+
+
 def test_mode_and_ssl_parsing():
     s = load_settings({**BASE, "JELLYFIN_MCP_MODE": "READ-ONLY", "JELLYFIN_VERIFY_SSL": "false"})
     assert s.mode == "read-only"

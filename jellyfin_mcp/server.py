@@ -19,6 +19,7 @@ from .tools import (
     admin,
     boxsets,
     browse,
+    files,
     images,
     library,
     metadata,
@@ -89,6 +90,7 @@ def create_server(
         tasks,
         status,
         admin,
+        files,
     ):
         module.register(tool, jf)
 
@@ -123,6 +125,8 @@ def main() -> None:
             "MCP_AUTH_TOKEN is not set; the MCP endpoint is open to anyone who can reach it."
         )
     check_connection(settings)
+    if settings.mode == "admin":
+        files.log_mount_status(settings)
     mcp.run(
         transport=settings.transport,  # type: ignore[arg-type]
         host=settings.host,
