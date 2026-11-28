@@ -14,6 +14,12 @@ WRITE_TOOLS = {
     "create_playlist",
     "modify_playlist",
     "delete_playlist",
+    "rename_playlist",
+    "move_playlist_item",
+    "set_user_data",
+    "create_collection",
+    "modify_collection",
+    "delete_collection",
     "run_scheduled_task",
 }
 
@@ -25,14 +31,16 @@ async def tool_map(mode: str) -> dict:
 
 async def test_standard_mode_has_all_tools():
     tools = await tool_map("standard")
-    assert len(tools) == 25
+    assert len(tools) == 32
     assert WRITE_TOOLS <= tools.keys()
+    assert len(tools) - len(WRITE_TOOLS) == 20  # read tools
 
 
 async def test_read_only_mode_hides_write_tools():
     tools = await tool_map("read-only")
     assert not (WRITE_TOOLS & tools.keys())
-    assert {"browse_library", "find_media_by_quality", "server_status"} <= tools.keys()
+    assert len(tools) == 20
+    assert {"browse_library", "find_media_by_quality", "server_status", "get_instant_mix"} <= tools.keys()
     assert all(t.annotations.read_only_hint for t in tools.values())
 
 

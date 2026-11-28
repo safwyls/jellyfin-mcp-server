@@ -58,12 +58,11 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             item_id: The item's Jellyfin ID.
             user: Optional Jellyfin username for watch state (defaults to the configured user).
         """
-        user_id = await jf.user_id(user)
-        fields = "Overview,DateCreated,Genres,Tags,Studios,People,Path,MediaSources,MediaStreams,ProviderIds"
-        if await jf.server_version() >= (10, 9):
-            data = await jf.get(f"/Items/{item_id}", params={"userId": user_id, "Fields": fields})
-        else:
-            data = await jf.get(f"/Users/{user_id}/Items/{item_id}", params={"Fields": fields})
+        data = await jf.get_item(
+            item_id,
+            user,
+            fields="Overview,DateCreated,Genres,Tags,Studios,People,Path,MediaSources,MediaStreams,ProviderIds",
+        )
         detail = summarize_item(data)
         if genres := data.get("Genres"):
             detail["genres"] = genres

@@ -20,7 +20,9 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 
 Built on FastMCP 4 (MCP Python SDK v2). Use the SDK's snake_case field names (`read_only_hint`, `structured_content`, ...), not the old camelCase ones. CI runs with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`. Raise expected failures with `client.tool_error(...)`: it logs the reason once, which FastMCP 4's own error log line leaves out.
 
-New tools go in the matching `tools/` module with the right level, and get a test in `tests/test_tools.py`. Check routes against the server's `/api-docs/openapi.json`. Jellyfin 10.9 moved several per-user routes, so use `jf.server_version()` where a route differs (see `get_item_details`).
+New tools go in the matching `tools/` module with the right level, and get a unit test (`tests/test_tools.py`, `tests/test_phase2.py`). Check routes against the server's `/api-docs/openapi.json`. Jellyfin 10.9 moved several per-user routes from `/Users/{userId}/...` to `?userId=`. Use `jf.uses_user_query_routes()` to pick between them (see `set_user_data`), and `jf.get_item()` to fetch one item.
+
+`DELETE /Items/{id}` deletes whatever the ID is, including media files on disk. Any tool that calls it must first check the item's type with `jf.require_type(...)` (see `delete_playlist`, `delete_collection`).
 
 ## Available Tools
 
@@ -43,11 +45,18 @@ New tools go in the matching `tools/` module with the right level, and get a tes
 | `get_upcoming_episodes` | Episodes with a future air date |
 | `get_seasons` | Seasons of a series |
 | `get_episodes` | Episodes of a series or season |
+| `set_user_data` | Mark played/unplayed, favorite, like/dislike (many items, or a whole season/series) |
 | `list_playlists` | List all playlists |
 | `create_playlist` | Create a playlist with optional initial items |
-| `get_playlist_items` | List items in a playlist (includes IDs needed for removal) |
+| `get_playlist_items` | List items in a playlist (includes IDs needed for removal and moves) |
 | `modify_playlist` | Add and/or remove items from a playlist |
-| `delete_playlist` | Delete a playlist |
+| `rename_playlist` | Rename a playlist (Jellyfin 10.9+) |
+| `move_playlist_item` | Move a playlist entry to a new position |
+| `get_instant_mix` | Auto-generated music mix from a seed item |
+| `delete_playlist` | Delete a playlist (refuses non-playlists) |
+| `create_collection` | Create a collection (BoxSet) with optional items |
+| `modify_collection` | Add and/or remove collection items |
+| `delete_collection` | Delete a collection (refuses non-collections; media untouched) |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -63,6 +72,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_03_playlists.spec.md` — playlist CRUD and modification
 - `tests/test_04_scheduled_tasks.spec.md` — scheduled task listing and triggering
 - `tests/test_05_server_status.spec.md` — server status sections
+- `tests/test_06_user_data_collections.spec.md` — watch state, playlist rename/move/instant mix, collections, delete guards
 
 ## Transports
 
