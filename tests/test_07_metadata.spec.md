@@ -1,6 +1,6 @@
 # Test Suite: Metadata Maintenance and Subtitles
 
-Tools under test: `refresh_item_metadata`, `search_metadata_matches`, `apply_metadata_match`, `update_item_metadata`, `find_metadata_problems`, `search_subtitles`, `download_subtitle`
+Tools under test: `refresh_item_metadata`, `search_metadata_matches`, `apply_metadata_match`, `update_item_metadata`, `find_metadata_problems`, `list_remote_images`, `set_item_image`, `search_subtitles`, `download_subtitle`
 
 **Important:** These tools change real metadata. Pick one movie as the test subject. Before the suites, save its full `get_item_details` output (name, overview, genres, tags, provider_ids). Restore it in cleanup with `update_item_metadata`, or with `apply_metadata_match` using the saved provider IDs. Avoid `mode="replace_all"` and `replace_images=True` on anything you care about.
 
@@ -81,6 +81,42 @@ Tools under test: `refresh_item_metadata`, `search_metadata_matches`, `apply_met
 - **When** I call `refresh_item_metadata(item_id=<a library id from list_libraries>, mode="scan")`
 - **Then** the result says a refresh started
 - **And** `list_scheduled_tasks` or `server_status(include="activity")` shows the scan activity
+
+---
+
+## Suite: artwork
+
+Use a throwaway collection: `create_collection(name="MCP Test Art", item_ids=<one movie id>)`. It starts with no poster.
+
+### Test: provider artwork for a movie
+- **When** I call `list_remote_images(item_id=<test movie>, image_type="Primary", limit=5)`
+- **Then** `images` has up to 5 entries, each with a `url` and usually `provider`, `width` and `height`
+- **And** `providers` lists at least one provider (for example "TheMovieDb")
+
+### Test: no provider artwork for a custom collection
+- **When** I call `list_remote_images(item_id=<test collection>)`
+- **Then** `images` is empty and `note` points to `set_item_image`
+
+### Test: set a poster from a URL
+- **When** I call `set_item_image(item_id=<test collection>, image_url=<the first url from the movie test>)`
+- **Then** `image_type` is "Primary", `replaced_existing` is false, and there is no `warning`
+- **And** `find_metadata_problems(media_type="BoxSet", checks="no_poster")` no longer lists the collection
+- **When** I call it again with a different URL from the same list
+- **Then** `replaced_existing` is true
+
+### Test: add a backdrop
+- **When** I call `set_item_image(item_id=<test collection>, image_url=<a Backdrop url from list_remote_images(item_id=<test movie>, image_type="Backdrop")>, image_type="backdrop")`
+- **Then** `image_type` is "Backdrop" and `backdrop_count` is 1
+
+### Test: bad input
+- **When** I call `set_item_image(item_id=<test collection>, image_url="file:///etc/passwd")`
+- **Then** an error asks for an http:// or https:// link
+- **When** I call `set_item_image(item_id=<test collection>, image_url=<a url>, image_type="Chapter")`
+- **Then** an error lists the valid image types
+- **When** I call `set_item_image(item_id=<test collection>, image_url="https://example.org/not-an-image")`
+- **Then** an error says Jellyfin couldn't save the image and to check the URL
+
+- **Cleanup** `delete_collection(collection_id=<test collection>)`
 
 ---
 
