@@ -15,7 +15,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
     async def list_playlists() -> list[dict]:
         """List all playlists on the server."""
         user_id = await jf.user_id()
-        data = await jf.get("/Items", params={"IncludeItemTypes": "Playlist", "Recursive": True})
+        data = await jf.items({"IncludeItemTypes": "Playlist", "Recursive": True})
         playlists = summarize_items(data.get("Items", []))
 
         async def fetch_count(pl: dict) -> None:

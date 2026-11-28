@@ -36,7 +36,7 @@ async def iter_items(
     fetched = 0
     while fetched < max_scan:
         size = min(page_size, max_scan - fetched)
-        data = await jf.get("/Items", params={**params, "StartIndex": fetched, "Limit": size})
+        data = await jf.items({**params, "StartIndex": fetched, "Limit": size})
         items = data.get("Items", [])
         stats.total = data.get("TotalRecordCount", stats.total)
         fetched += len(items)

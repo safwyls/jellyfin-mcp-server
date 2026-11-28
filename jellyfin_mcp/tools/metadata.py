@@ -383,7 +383,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             }
             if library_id:
                 params["ParentId"] = library_id
-            data = await jf.get("/Items", params=params)
+            data = await jf.items(params)
             result["missing_episodes"] = {
                 "total_count": data.get("TotalRecordCount", 0),
                 "items": [summarize_item(i) for i in data.get("Items", [])],

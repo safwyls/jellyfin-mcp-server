@@ -87,15 +87,14 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         }
 
         async def count(library_id: str, item_type: str) -> int:
-            data = await jf.get(
-                "/Items",
-                params={
+            data = await jf.items(
+                {
                     "userId": user_id,
                     "ParentId": library_id,
                     "IncludeItemTypes": item_type,
                     "Recursive": True,
                     "Limit": 0,
-                },
+                }
             )
             return data.get("TotalRecordCount", 0)
 

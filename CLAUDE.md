@@ -20,6 +20,8 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 
 Built on FastMCP 4 (MCP Python SDK v2). Use the SDK's snake_case field names (`read_only_hint`, `structured_content`, ...), not the old camelCase ones. CI runs with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`. Raise expected failures with `client.tool_error(...)`: it logs the reason once, which FastMCP 4's own error log line leaves out.
 
+List items with `jf.items(params, user)`, never a bare `jf.get("/Items")`. Without `userId`, Jellyfin 12 answers `/Items` with the top-level folders and collections and ignores `IncludeItemTypes`, so results come back short with no error. That's what broke `find_metadata_problems` on a 12.4 server. Other item endpoints such as `/Items/{id}/Similar` also need `userId`. `tests/test_user_scoping.py` checks every listing tool. Add new ones to it.
+
 New tools go in the matching `tools/` module with the right level, and get a unit test (`tests/test_tools.py`, `tests/test_phase2.py`). Check routes against the server's `/api-docs/openapi.json`. Jellyfin 10.9 moved several per-user routes from `/Users/{userId}/...` to `?userId=`. Use `jf.uses_user_query_routes()` to pick between them (see `set_user_data`), and `jf.get_item()` to fetch one item.
 
 `DELETE /Items/{id}` deletes whatever the ID is, including media files on disk. Any tool that calls it must first check the item's type with `jf.require_type(...)` (see `delete_playlist`, `delete_collection`).
