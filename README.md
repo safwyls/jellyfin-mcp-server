@@ -1,6 +1,6 @@
 # Jellyfin MCP Server
 
-An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server, with optional Radarr, Sonarr and Seerr tools. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4. It runs locally over stdio, or as a Docker container that serves MCP over HTTP, for you on your LAN and, in `user` mode, for your Jellyfin users over HTTPS.
+An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server, with optional Radarr, Sonarr, Seerr and Tunarr tools. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4. It runs locally over stdio, or as a Docker container that serves MCP over HTTP, for you on your LAN and, in `user` mode, for your Jellyfin users over HTTPS.
 
 A fork of [AlphaGit/jellyfin-mcp-server](https://github.com/AlphaGit/jellyfin-mcp-server), adding the Docker deployment, access modes, user mode, and the tools beyond the original sixteen.
 
@@ -25,6 +25,7 @@ For an interactive version, with guided views and links to the source of each pa
 | Files *(admin mode)* | Inspect an item's files, rename to Jellyfin's naming, merge or split versions, move a duplicate to the trash, restore from the trash |
 | Radarr / Sonarr *(optional)* | Look up and add, list by state (missing, below cutoff…), missing episodes, search now, change profile or monitoring, queue and calendar. In admin mode: rename, delete, manual import of stuck downloads, queue removal. |
 | Seerr *(optional)* | Search, request (seasons, 4K, on behalf of a user), approve or decline, "is my request ready yet?" from approval through the download queue to Jellyfin, issues |
+| Tunarr *(optional)* | Live-TV channels: what's on now and next, a channel's guide and programming, create and edit channels, add Jellyfin movies, episodes, whole shows, collections or playlists by item ID. In admin mode: delete a channel (dry run by default). |
 
 Notes:
 - **Per-user tools act as `JELLYFIN_USERNAME`** by default. Pass `user` to act on another account.
@@ -36,6 +37,7 @@ Notes:
   - **Radarr/Sonarr files.** They refuse files that Radarr or Sonarr tracks and point to that app's tool. If a configured app can't be reached, they refuse too.
 - **Radarr and Sonarr tools accept Jellyfin item IDs**, as well as their own and TMDb/TVDb IDs. Their rename, delete and queue tools are dry runs by default, and deleting keeps files unless you pass `delete_files=true`.
 - **With Seerr and Radarr/Sonarr both configured, new titles go through Seerr.** The model is told to use `seerr_request`, so Seerr's approvals and quotas apply. The direct add tools (`radarr_add_movie`, `sonarr_add_series`) move to admin mode.
+- **Tunarr tools take Jellyfin item IDs.** `tunarr_add_to_channel` appends to a channel's programming, never replaces it, and skips items already on the channel. Tunarr only knows the Jellyfin libraries it syncs, so anything else is reported as not in Tunarr. Channels run by a slot schedule are left to Tunarr's web UI.
 
 ## Access modes
 
@@ -55,8 +57,9 @@ Configured services add tools:
 | Radarr | +5 | +8 | +12 | none |
 | Sonarr | +6 | +9 | +13 | none |
 | Seerr | +4 | +7 | +7 | +4 |
+| Tunarr | +3 | +6 | +7 | none |
 
-With Seerr and either Radarr or Sonarr configured, that app's add tool moves from `standard` to `admin`.
+With Seerr and either Radarr or Sonarr configured, that app's add tool moves from `standard` to `admin`. Tunarr has no users or permissions of its own (its guide includes stealth channels and titles from every synced library), so its tools aren't offered in `user` mode.
 
 ## Quick start (local)
 
@@ -101,10 +104,12 @@ The image runs `MCP_TRANSPORT=http`: MCP streamable HTTP at `http://<host>:8000/
 | `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Enables the Radarr tools, e.g. `http://192.168.0.3:7878` (include any URL base) |
 | `SONARR_URL` / `SONARR_API_KEY` | *(empty)* | Enables the Sonarr tools, e.g. `http://192.168.0.3:8989` |
 | `SEERR_URL` / `SEERR_API_KEY` | *(empty)* | Enables the Seerr tools, e.g. `http://192.168.0.3:5055` |
-| `JELLYFIN_VERIFY_SSL` / `ARR_VERIFY_SSL` | `true` | `false` only for https with a self-signed certificate |
+| `TUNARR_URL` | *(empty)* | Enables the Tunarr tools, e.g. `http://192.168.0.3:8000` |
+| `TUNARR_USERNAME` / `TUNARR_PASSWORD` | *(empty)* | Only if Tunarr runs with `TUNARR_BASIC_AUTH_USER` / `TUNARR_BASIC_AUTH_PASSWORD`: the same values |
+| `JELLYFIN_VERIFY_SSL` / `ARR_VERIFY_SSL` | `true` | `false` only for https with a self-signed certificate (`ARR_VERIFY_SSL` covers Radarr, Sonarr, Seerr and Tunarr) |
 | `JELLYFIN_MCP_PATH_MAP` | *(empty)* | File tools: `jellyfin_path=container_path;…` when media isn't mounted at Jellyfin's paths |
 
-`.env.example` lists them all with comments. Radarr and Sonarr keys are under **Settings → General → Security** in each app. Seerr's is under **Settings → General**. A service with only one of its two settings is refused at startup.
+`.env.example` lists them all with comments. Radarr and Sonarr keys are under **Settings → General → Security** in each app. Seerr's is under **Settings → General**. Tunarr has no API key. A service with only one of its two settings is refused at startup.
 
 ### Docker
 
@@ -302,7 +307,7 @@ uv run pytest -q
 
 Unit tests mock Jellyfin with respx and drive the tools through an in-memory MCP client.
 - **CI.** They run on Python 3.11 to 3.13 before every image build. They run with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`, so a FastMCP upgrade that removes something breaks CI rather than the running server.
-- **Live specs.** `tests/test_01_*.spec.md` through `tests/test_13_*.spec.md` are manual checks against a real server. Those that change data say how to restore it.
+- **Live specs.** `tests/test_01_*.spec.md` through `tests/test_14_*.spec.md` are manual checks against a real server. Those that change data say how to restore it.
 
 `CLAUDE.md` describes the code layout and the rules for adding tools.
 

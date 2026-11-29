@@ -39,14 +39,21 @@ class ArrClient:
         self._transport = transport
         self._http: httpx.AsyncClient | None = None
 
+    def _auth(self) -> dict[str, Any]:
+        """httpx.AsyncClient options that sign requests in (Tunarr's client overrides this)."""
+        return {"headers": {"X-Api-Key": self.service.api_key, "Accept": "application/json"}}
+
+    def _unauthorized_message(self) -> str:
+        return f"{self.name} rejected the API key (401). Check {self.name.upper()}_API_KEY."
+
     def _client(self) -> httpx.AsyncClient:
         if self._http is None:
             self._http = httpx.AsyncClient(
                 base_url=self.service.url,
-                headers={"X-Api-Key": self.service.api_key, "Accept": "application/json"},
                 timeout=30.0,
                 verify=self.service.verify_ssl,
                 transport=self._transport,
+                **self._auth(),
             )
         return self._http
 
@@ -77,7 +84,7 @@ class ArrClient:
             raise tool_error(f"Request to {self.name} failed ({where}): {e}") from e
 
         if r.status_code == 401:
-            raise tool_error(f"{self.name} rejected the API key (401). Check {self.name.upper()}_API_KEY.")
+            raise tool_error(self._unauthorized_message())
         if r.status_code == 404:
             raise tool_error(f"Not found in {self.name} (404) for {where}. The ID is probably wrong.")
         if r.is_error:

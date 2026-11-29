@@ -18,6 +18,7 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 - `jellyfin_mcp/links.py` — user mode's personal links: `LinkStore` (`<data_dir>/links.json`), `LinkVerifier`, `/u/<secret>/mcp` path handling, log redaction
 - `jellyfin_mcp/connect.py` — the `/connect` page and its Quick Connect flow
 - `jellyfin_mcp/cf_access.py` — optional Cloudflare Access sign-in (`ServerAuth`: `MCP_AUTH_TOKEN` and/or Access's signed JWT)
+- `jellyfin_mcp/tunarr.py` — `TunarrClient` (an `ArrClient` with optional Basic auth): channel lookup, Jellyfin ID → Tunarr program lookup, startup check
 - `jellyfin_mcp/healthcheck.py` — the Docker `HEALTHCHECK` (follows `MCP_TLS_CERT`)
 - `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
 - `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
@@ -61,6 +62,17 @@ Seerr tools (`tools/seerr.py`) register only when `SEERR_*` is set. They use the
   - `radarr.register` / `sonarr.register` get `seerr_configured=True`, which registers `radarr_add_movie` / `sonarr_add_series` at `admin` level and adds `SEERR_ADD_NOTE` to their descriptions with `arr.with_note()`. The note goes after the summary line, so the `Args:` section still parses.
 
   `tests/test_seerr.py` covers the routing, the descriptions and the instructions.
+
+Tunarr tools (`tools/tunarr.py`) register only when `TUNARR_URL` is set.
+- **Auth.** Tunarr has no API key. It's open, or every route needs HTTP Basic auth when Tunarr runs with `TUNARR_BASIC_AUTH_USER`/`_PASSWORD`; ours are `TUNARR_USERNAME`/`TUNARR_PASSWORD`, both or neither. The startup check reads `GET /api/version` (`{"tunarr": ...}`).
+- **Route source.** Check routes against `server/src/api/*.ts` and the zod schemas in `types/src/` in `chrisbenincasa/tunarr` (`docs/generated/tunarr-latest-openapi.json` lags behind).
+- **Jellyfin IDs.** Tunarr's programs are its own UUIDs. `lookup_jellyfin_items` maps Jellyfin item IDs with `POST /api/programming/batch/lookup` (`jellyfin|<media source id>|<item id>`, IDs without dashes). Only items from libraries Tunarr syncs are found; report the rest, don't fail.
+- **Adding.** `tunarr_add_to_channel` expands series, seasons, collections and playlists through `jf.items`, then posts `{"type": "manual", "lineup": [...], "append": true}`. It refuses channels with a slot `schedule`, since a manual save replaces the schedule's lineup.
+- **Editing.** `PUT /api/channels/{id}` takes the whole channel and replaces its fillers with the posted list, so `tunarr_update_channel` starts from `GET /api/channels/{id}` and leaves out `startTime` (omitted keeps it).
+- **No user mode.** Tunarr has no per-user permissions, so nothing is `user_safe`.
+- **Never return media source tokens.** `GET /api/media-sources` includes each source's access token; `jellyfin_sources()` keeps only id, name and uri.
+
+  `tests/test_tunarr.py` covers config, modes, auth and every tool.
 
 User mode (`JELLYFIN_MCP_MODE=user`) serves the server's Jellyfin users over HTTPS. Each person gets a personal link from `/connect` via Quick Connect, and every tool call runs with that person's own Jellyfin token. There is no API key, so Jellyfin enforces their library access and ownership.
 - **Opt in per tool.** Only tools marked `user_safe=True` exist in this mode. Mark a tool only if it touches nothing but the caller's own data, or data every user may see.
@@ -147,6 +159,10 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `seerr_list_requests` / `seerr_request_status` | *(Seerr)* Requests by status/user; one request followed through Radarr/Sonarr to Jellyfin |
 | `seerr_list_issues` | *(Seerr)* Reported problems with latest comment |
 | `seerr_request` / `seerr_decide_request` / `seerr_update_issue` | *(Seerr)* Request (seasons, 4K, on behalf of a user); approve/decline; comment/resolve/reopen issues |
+| `tunarr_list_channels` / `tunarr_guide` / `tunarr_channel_programming` | *(Tunarr)* Channels with viewers; now and next on every channel, or one channel's guide; a channel's programming cycle |
+| `tunarr_create_channel` / `tunarr_update_channel` | *(Tunarr)* Create an empty channel; change name, number, group, stealth, on-demand, transcode config |
+| `tunarr_add_to_channel` | *(Tunarr)* Append Jellyfin items, shows, seasons, collections or playlists to a channel; dry run optional |
+| `tunarr_delete_channel` | *(Tunarr, admin)* Delete a channel (refuses while watched unless forced); dry run by default |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -170,6 +186,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_11_radarr_sonarr.spec.md` — Radarr/Sonarr tools on test items, and the file tools deferring to them (needs both configured)
 - `tests/test_12_seerr.spec.md` — Seerr search, requests and approval on a test title, request status through to Jellyfin, issues
 - `tests/test_13_user_mode.spec.md` — user mode: Quick Connect sign-in, personal links, tools acting as a non-admin test user, revoking links
+- `tests/test_14_tunarr.spec.md` — Tunarr: channels and guide, a test channel created, filled from Jellyfin, edited and deleted (needs Tunarr configured)
 
 ## Transports
 
