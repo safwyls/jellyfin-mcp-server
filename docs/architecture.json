@@ -9,7 +9,7 @@
       "url": "https://github.com/safwyls/jellyfin-mcp-server",
       "provider": "github",
       "link_mode": "web",
-      "revision": "cf3c44edb7f0cbe7e90689945ca19bf6be407c60"
+      "revision": "55e851a3b955ed36b97b89ce6618521c21f20944"
     },
     "views": [
       {
@@ -88,7 +88,7 @@
         180,
         64
       ],
-      "tag": "Access on /connect"
+      "tag": "/connect + admin host"
     },
     {
       "id": "tunnel",
@@ -144,7 +144,7 @@
       "id": "admin",
       "type": "backend",
       "label": "jellyfin-mcp (admin)",
-      "sublabel": ":8000/mcp, bearer token",
+      "sublabel": ":8000/mcp, token or Access JWT",
       "pos": [
         800,
         380
@@ -157,6 +157,10 @@
         {
           "path": "jellyfin_mcp/server.py",
           "label": "server"
+        },
+        {
+          "path": "jellyfin_mcp/cf_access.py",
+          "label": "Access check"
         },
         {
           "path": "jellyfin_mcp/tools/files.py",
@@ -416,7 +420,7 @@
       "items": [
         "Access guards /connect; link secrets guard /u/ and /mcp",
         "Sign-ins limited per visitor (CF-Connecting-IP)",
-        "No published ports: the tunnel connects outward"
+        "Admin host: Access sign-in, its JWT checked by the server"
       ]
     }
   ]

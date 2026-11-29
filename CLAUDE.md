@@ -178,7 +178,7 @@ Also run the relevant live test specs against the real server to verify correctn
 
 MCP clients authenticate with `MCP_AUTH_TOKEN`, with Cloudflare Access, or (user mode) with personal links.
 - **Cloudflare Access.** `MCP_CF_ACCESS_TEAM` / `MCP_CF_ACCESS_AUD` add `cf_access.ServerAuth`. It moves Access's `Cf-Access-Jwt-Assertion` header into `Authorization`, then verifies it with FastMCP's `JWTVerifier`: the team's JWKS at `/cdn-cgi/access/certs`, the issuer, and the AUD tag. The static token still works alongside.
-- **Why.** This lets Claude's web and mobile connectors reach the admin server behind an Access application with managed OAuth, with no MCP portal.
+- **Why.** This lets Claude's web and mobile connectors reach the admin server behind an Access application with managed OAuth. Claude's connector registers with Access by DCR. A wrong `MCP_CF_ACCESS_AUD` shows as an "audience mismatch" warning, which names the AUD Access used.
 - **Tests.** `tests/test_cf_access.py` signs test JWTs.
 
 Jellyfin itself is called with the API key, not user tokens. The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists. User mode is the exception: it uses each caller's own Quick Connect token and has no API key.
