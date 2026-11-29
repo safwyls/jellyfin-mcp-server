@@ -26,6 +26,7 @@ from .tools import (
     metadata,
     playlists,
     radarr,
+    seerr,
     sessions,
     shows,
     sonarr,
@@ -43,9 +44,34 @@ Use browse_library for filtered listings (genre, person, studio, year, watched, 
 search_media for keyword lookups, and the shows tools for seasons, episodes and next-up.
 Per-user tools default to the server's configured user; pass `user` to act for another one.
 To play or control something on a device, call list_sessions first and use its session ID or device name.
-If Radarr/Sonarr tools are present: they accept Jellyfin item IDs directly (jellyfin_item_id), and
-files they manage must be renamed or removed through radarr_*/sonarr_* tools, not the file tools.
 """
+_ARR_INSTRUCTIONS = """\
+Radarr/Sonarr tools accept Jellyfin item IDs directly (jellyfin_item_id). Files they manage must be
+renamed or removed through radarr_*/sonarr_* tools, not the file tools.
+"""
+_SEERR_INSTRUCTIONS = """\
+To add a new movie or show, request it with seerr_search then seerr_request: Seerr applies its approval
+rules and quotas, records who asked, and sends it to Radarr/Sonarr with its own defaults.
+Use seerr_request_status to answer "is my request ready yet?".
+"""
+_SEERR_AND_ARR_INSTRUCTIONS = """\
+Seerr is configured, so do not add titles with radarr_add_movie/sonarr_add_series unless the user
+explicitly asks to bypass Seerr (those tools are admin-only here). Searching, profile changes and
+other Radarr/Sonarr tools are fine for titles that are already added.
+"""
+
+
+def build_instructions(settings: Settings) -> str:
+    """Server instructions for the model, including routing rules for the configured services."""
+    parts = [INSTRUCTIONS]
+    has_arr = bool(settings.radarr or settings.sonarr)
+    if has_arr:
+        parts.append(_ARR_INSTRUCTIONS)
+    if settings.seerr:
+        parts.append(_SEERR_INSTRUCTIONS)
+        if has_arr:
+            parts.append(_SEERR_AND_ARR_INSTRUCTIONS)
+    return "".join(parts)
 
 
 class StaticBearerVerifier(TokenVerifier):
@@ -72,7 +98,7 @@ def create_server(
         if settings.transport != "stdio" and settings.auth_token
         else None
     )
-    mcp = FastMCP("jellyfin", instructions=INSTRUCTIONS, auth=auth)
+    mcp = FastMCP("jellyfin", instructions=build_instructions(settings), auth=auth)
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(_request: Request) -> JSONResponse:
@@ -102,13 +128,18 @@ def create_server(
     # renaming or trashing files those apps track.
     radarr_client = ArrClient(settings.radarr, transport=http_transport) if settings.radarr else None
     sonarr_client = ArrClient(settings.sonarr, transport=http_transport) if settings.sonarr else None
+    # With Seerr configured, adding titles goes through Seerr; direct adds become admin-only.
+    via_seerr = settings.seerr is not None
     if radarr_client:
-        radarr.register(tool, jf, radarr_client)
+        radarr.register(tool, jf, radarr_client, seerr_configured=via_seerr)
     if sonarr_client:
-        sonarr.register(tool, jf, sonarr_client)
+        sonarr.register(tool, jf, sonarr_client, seerr_configured=via_seerr)
     files.register(tool, jf, radarr=radarr_client, sonarr=sonarr_client)
+    if settings.seerr:
+        seerr.register(tool, jf, ArrClient(settings.seerr, transport=http_transport),
+                       radarr=radarr_client, sonarr=sonarr_client)
 
-    services = [s.name for s in (settings.radarr, settings.sonarr) if s]
+    services = [s.name for s in (settings.radarr, settings.sonarr, settings.seerr) if s]
     log.info(
         "Mode '%s': %d tools enabled%s%s",
         settings.mode,
@@ -141,7 +172,7 @@ def main() -> None:
             "MCP_AUTH_TOKEN is not set; the MCP endpoint is open to anyone who can reach it."
         )
     check_connection(settings)
-    for service in (settings.radarr, settings.sonarr):
+    for service in (settings.radarr, settings.sonarr, settings.seerr):
         if service:
             check_arr_connection(service)
     if settings.mode == "admin":

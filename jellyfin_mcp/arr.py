@@ -141,6 +141,19 @@ class ArrClient:
         return {p["id"]: p.get("name", "") for p in await self.get("/api/v3/qualityprofile") or []}
 
 
+SEERR_ADD_NOTE = (
+    "Seerr is configured: request new titles with seerr_request instead, so Seerr's approvals, "
+    "quotas and request history apply. Use this only when explicitly asked to bypass Seerr."
+)
+
+
+def with_note(fn, note: str):
+    """Insert a note after a tool docstring's summary line, keeping its Args section parseable."""
+    first, _, rest = (fn.__doc__ or "").partition("\n")
+    fn.__doc__ = f"{first}\n\n        {note}\n{rest}"
+    return fn
+
+
 def summarize_queue_entry(q: dict) -> dict:
     """One download in Radarr's/Sonarr's queue: progress, state and any warnings."""
     size, left = q.get("size") or 0, q.get("sizeleft") or 0
@@ -197,7 +210,7 @@ def check_arr_connection(service: ArrService) -> None:
     """Log whether Radarr/Sonarr is reachable and its version. Never raises."""
     try:
         r = httpx.get(
-            f"{service.url}/api/v3/system/status",
+            f"{service.url}{service.status_path}",
             headers={"X-Api-Key": service.api_key},
             timeout=10.0,
             verify=service.verify_ssl,
@@ -209,7 +222,7 @@ def check_arr_connection(service: ArrService) -> None:
         log.warning("%s at %s rejected the API key (401).", service.name, service.url)
         return
     if r.is_error:
-        log.warning("%s at %s returned %s for /api/v3/system/status.", service.name, service.url, r.status_code)
+        log.warning("%s at %s returned %s for %s.", service.name, service.url, r.status_code, service.status_path)
         return
     try:
         version = r.json().get("version", "unknown")
