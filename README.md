@@ -25,7 +25,7 @@ For an interactive version, with guided views and links to the source of each pa
 | Files *(admin mode)* | Inspect an item's files, rename to Jellyfin's naming, merge or split versions, move a duplicate to the trash, restore from the trash |
 | Radarr / Sonarr *(optional)* | Look up and add, list by state (missing, below cutoff…), missing episodes, search now, change profile or monitoring, queue and calendar. In admin mode: rename, delete, manual import of stuck downloads, queue removal. |
 | Seerr *(optional)* | Search, request (seasons, 4K, on behalf of a user), approve or decline, "is my request ready yet?" from approval through the download queue to Jellyfin, issues |
-| Tunarr *(optional)* | Live-TV channels: what's on now and next, a channel's guide and programming, create and edit channels (name, number, logo…), add Jellyfin movies, episodes, whole shows, collections or playlists by item ID, or everything in a genre. In admin mode: delete a channel (dry run by default). |
+| Tunarr *(optional)* | Live-TV channels: what's on now and next, a channel's guide and programming, create and edit channels (name, number, logo…), add Jellyfin movies, episodes, whole shows, collections or playlists by item ID, or everything in a genre. Filler lists (commercials, bumpers) attached to channels, and breaks that start programs on the hour or half hour so the filler plays. In admin mode: delete a channel or filler list (dry run by default). |
 
 Notes:
 - **Per-user tools act as `JELLYFIN_USERNAME`** by default. Pass `user` to act on another account.
@@ -38,6 +38,7 @@ Notes:
 - **Radarr and Sonarr tools accept Jellyfin item IDs**, as well as their own and TMDb/TVDb IDs. Their rename, delete and queue tools are dry runs by default, and deleting keeps files unless you pass `delete_files=true`.
 - **With Seerr and Radarr/Sonarr both configured, new titles go through Seerr.** The model is told to use `seerr_request`, so Seerr's approvals and quotas apply. The direct add tools (`radarr_add_movie`, `sonarr_add_series`) move to admin mode.
 - **Tunarr tools take Jellyfin item IDs.** `tunarr_add_to_channel` appends to a channel's programming, never replaces it, and skips items already on the channel. Tunarr only knows the Jellyfin libraries it syncs, so anything else is reported as not in Tunarr. Channels run by a slot schedule are left to Tunarr's web UI.
+- **Filler plays in breaks.** On a channel you program by hand, Tunarr plays filler only in flex time. `tunarr_pad_channel` adds a break after each program so the next starts on the clock (like Tunarr's Pad Times), and `tunarr_set_channel_filler` attaches filler lists to one channel or `all`. Keep commercial clips in their own Jellyfin library (and enable it in Tunarr), then pass its ID to `tunarr_create_filler_list`.
 
 ## Access modes
 
@@ -57,7 +58,7 @@ Configured services add tools:
 | Radarr | +5 | +8 | +12 | none |
 | Sonarr | +6 | +9 | +13 | none |
 | Seerr | +4 | +7 | +7 | +4 |
-| Tunarr | +3 | +6 | +7 | none |
+| Tunarr | +4 | +11 | +13 | none |
 
 With Seerr and either Radarr or Sonarr configured, that app's add tool moves from `standard` to `admin`. Tunarr has no users or permissions of its own (its guide includes stealth channels and titles from every synced library), so its tools aren't offered in `user` mode.
 

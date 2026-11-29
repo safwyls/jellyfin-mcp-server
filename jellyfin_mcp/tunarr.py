@@ -43,18 +43,21 @@ class TunarrClient(ArrClient):
 
     async def find_channel(self, wanted: str | int) -> dict:
         """A channel by number, ID, or name (case-insensitive), from GET /api/channels."""
+        return _match_channel(await self.channels(), wanted)
+
+    async def find_channels(self, wanted: str) -> list[dict]:
+        """Channels from a comma-separated list of numbers, names or IDs, or "all"."""
         channels = await self.channels()
-        needle = str(wanted).strip()
-        lowered = needle.lower()
-        match = (
-            next((c for c in channels if str(c.get("number")) == needle), None)
-            or next((c for c in channels if str(c.get("id", "")).lower() == lowered), None)
-            or next((c for c in channels if str(c.get("name", "")).strip().lower() == lowered), None)
-        )
-        if match is None:
-            listed = ", ".join(f"{c.get('number')} {c.get('name')}" for c in channels[:20]) or "none"
-            raise tool_error(f"No Tunarr channel '{wanted}'. Channels: {listed}.")
-        return match
+        if str(wanted).strip().lower() == "all":
+            return sorted(channels, key=lambda c: c.get("number") or 0)
+        parts = [p.strip() for p in str(wanted).split(",") if p.strip()]
+        if not parts:
+            raise tool_error('Name at least one channel, or "all".')
+        found: dict[str, dict] = {}
+        for part in parts:
+            c = _match_channel(channels, part)
+            found.setdefault(c["id"], c)
+        return list(found.values())
 
     async def jellyfin_sources(self) -> list[dict]:
         """Tunarr's Jellyfin media sources (id, name, uri). Never includes their access tokens."""
@@ -90,6 +93,20 @@ class TunarrClient(ArrClient):
                 if key and key not in found:
                     found[key] = program
         return found
+
+
+def _match_channel(channels: list[dict], wanted: str | int) -> dict:
+    needle = str(wanted).strip()
+    lowered = needle.lower()
+    match = (
+        next((c for c in channels if str(c.get("number")) == needle), None)
+        or next((c for c in channels if str(c.get("id", "")).lower() == lowered), None)
+        or next((c for c in channels if str(c.get("name", "")).strip().lower() == lowered), None)
+    )
+    if match is None:
+        listed = ", ".join(f"{c.get('number')} {c.get('name')}" for c in channels[:30]) or "none"
+        raise tool_error(f"No Tunarr channel '{wanted}'. Channels: {listed}.")
+    return match
 
 
 def plain_id(item_id: str | None) -> str:

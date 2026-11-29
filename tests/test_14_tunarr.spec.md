@@ -67,6 +67,39 @@ Tools under test: `tunarr_list_channels`, `tunarr_guide`, `tunarr_channel_progra
 
 ---
 
+## Suite: breaks and filler (test channel)
+
+### Test: breaks
+- **When** I call `tunarr_pad_channel(channel="MCP Test 2", minutes=30)`
+- **Then** it's a dry run reporting the breaks and their average length, plus a note that the channel has no filler list yet
+- **When** I call it with `dry_run=False`
+- **Then** Tunarr's guide shows each program starting on :00 or :30, with flex between them
+- **When** I call it again
+- **Then** the lineup is the same: earlier breaks were replaced, not added to
+
+### Test: filler list
+- **Given** a short clip or a small folder of clips in a Jellyfin library that Tunarr syncs
+- **When** I call `tunarr_create_filler_list(name="MCP Test Filler", jellyfin_item_ids="<clip or folder ID>")`
+- **Then** it appears in Tunarr's **Filler** page with those items, and `tunarr_list_filler_lists()` lists it with no channels
+- **When** I call `tunarr_update_filler_list(filler_list="MCP Test Filler", add_jellyfin_item_ids="<another clip>")`, then remove that clip again
+- **Then** Tunarr shows the item count going up and back down
+
+### Test: filler on a channel
+- **When** I call `tunarr_set_channel_filler(channels="MCP Test 2", filler_list="MCP Test Filler", cooldown_minutes=5)`
+- **Then** the channel's **Flex** settings in Tunarr list the filler list, and `tunarr_list_filler_lists()` shows channel 3 using it
+- **When** I watch the channel across a break
+- **Then** clips from the list play in the break
+- **When** I call it with `remove=True`
+- **Then** the channel no longer lists it, and nothing else on the channel changed
+
+### Test: delete the filler list (admin mode)
+- **When** I call `tunarr_delete_filler_list(filler_list="MCP Test Filler")`
+- **Then** it's a dry run listing the channels that use it
+- **When** I call it with `dry_run=False`
+- **Then** the list is gone from Tunarr
+
+---
+
 ## Suite: delete (admin mode)
 
 ### Test: delete the test channel
