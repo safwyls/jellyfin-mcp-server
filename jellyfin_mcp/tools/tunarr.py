@@ -85,6 +85,16 @@ def program_title(p: dict) -> str:
     return title
 
 
+def _with_jellyfin_parents(program: dict, item: dict) -> dict:
+    """Tunarr's batch lookup leaves out an episode's show and season; take them from Jellyfin."""
+    if program.get("type") != "episode" or program.get("show") or item.get("Type") != "Episode":
+        return program
+    return {**program, "show": {"title": item.get("SeriesName")},
+            "season": {"index": item.get("ParentIndexNumber")},
+            "episodeNumber": program["episodeNumber"] if program.get("episodeNumber") is not None
+            else item.get("IndexNumber")}
+
+
 def summarize_program(p: dict) -> dict:
     out: dict[str, Any] = {"title": program_title(p), "type": p.get("type")}
     if p.get("sourceType") == "jellyfin" and p.get("externalId"):
@@ -398,7 +408,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             elif (program.get("duration") or 0) <= 0:
                 notes.append(f"Skipped {program_title(program)}: Tunarr has no duration for it.")
             else:
-                to_add.append(program)
+                to_add.append(_with_jellyfin_parents(program, item))
         if shuffle:
             random.shuffle(to_add)
 

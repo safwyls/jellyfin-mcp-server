@@ -51,7 +51,8 @@ JF_ITEMS = {
     "ssss0001": {"Id": "ssss0001", "Type": "Series", "Name": "Show"},
     "bbbb0001": {"Id": "bbbb0001", "Type": "Movie", "Name": "Alien"},
 }
-JF_EPISODES = [{"Id": f"aaaa000{n}", "Type": "Episode", "Name": name}
+JF_EPISODES = [{"Id": f"aaaa000{n}", "Type": "Episode", "Name": name, "SeriesName": "Show",
+                "ParentIndexNumber": 1, "IndexNumber": n}
                for n, name in ((1, "Pilot"), (2, "Second"), (3, "Third"))]
 
 
@@ -65,7 +66,8 @@ def lookup(request):
     for key in keys:
         source, server, item = key.split("|")
         if source == "jellyfin" and server == "ms-1" and item in KNOWN:
-            out[KNOWN[item]["uuid"]] = KNOWN[item]
+            # As on a live Tunarr 2026.11.3: the lookup's episodes carry no show or season.
+            out[KNOWN[item]["uuid"]] = {k: v for k, v in KNOWN[item].items() if k not in ("show", "season")}
     return httpx.Response(200, json=out)
 
 
