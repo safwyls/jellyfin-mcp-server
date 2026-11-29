@@ -103,7 +103,7 @@ def test_arr_config():
         load_settings({**base, "SONARR_URL": "sonarr:8989", "SONARR_API_KEY": "x"})
 
 
-@pytest.mark.parametrize(("mode", "extra_tools"), [("read-only", 11), ("standard", 17), ("admin", 21)])
+@pytest.mark.parametrize(("mode", "extra_tools"), [("read-only", 11), ("standard", 17), ("admin", 25)])
 async def test_arr_tools_registered_per_mode(mode, extra_tools):
     async with Client(create_server(make_settings(JELLYFIN_MCP_MODE=mode))) as plain:
         base = {t.name for t in await plain.list_tools()}
