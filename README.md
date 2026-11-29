@@ -212,9 +212,14 @@ To update after a new image is published, open the app in **Apps** and choose **
 
 ### Mounting media for the file tools
 
-The [file tools](#file-management-admin-mode-only) only work in `admin` mode, and only on folders mounted into this container. They need write access, and they're simplest when the folders are mounted at the same paths the Jellyfin container uses.
-1. In TrueNAS, open the Jellyfin app's settings and note each storage entry's **host path** and **mount path**, for example `/mnt/tank/media/movies` → `/media/movies`.
-2. Add the same mounts to the MCP app. Also run it as the same user and group as Jellyfin (TrueNAS apps default to `568:568`), so its renames have the same file permissions:
+The [file tools](#file-management-admin-mode-only) only work in `admin` mode, and only on folders mounted into this container. They need write access, and they're simplest when the folders are mounted at **the same paths the Jellyfin container uses**. Those paths differ between setups, so look yours up instead of copying the example below.
+1. **Find Jellyfin's paths.** Use whichever is easiest:
+   - Ask the server: the `list_libraries` tool returns each library's `locations`, such as `/movies` and `/tv`.
+   - In Jellyfin, open **Dashboard → Libraries** and check each library's folders.
+   - In TrueNAS, open the Jellyfin app's settings and note each storage entry's **host path** and **mount path**, for example `/mnt/tank/media/movies` → `/movies`.
+2. **Add the same mounts to the MCP app,** with the same host path and the same mount path. Also run it as the same user and group as Jellyfin (TrueNAS apps default to `568:568`), so its renames have the same file permissions.
+
+This example assumes Jellyfin uses `/movies` and `/tv`. Replace both sides with your own paths:
 
 ```yaml
 services:
@@ -225,13 +230,16 @@ services:
       JELLYFIN_MCP_MODE: admin
       # ...JELLYFIN_URL, JELLYFIN_API_KEY, JELLYFIN_USERNAME, MCP_AUTH_TOKEN as above
     volumes:
-      - /mnt/tank/media/movies:/media/movies   # host path : Jellyfin's mount path
-      - /mnt/tank/media/shows:/media/shows
+      # <host path on the NAS>:<the path Jellyfin uses>
+      - /mnt/tank/media/movies:/movies
+      - /mnt/tank/media/tv:/tv
 ```
 
-On startup, the app log shows one line per library folder, saying whether it's `writable`, `read-only` or `NOT MOUNTED`.
+Collection and playlist libraries, such as Jellyfin's internal `/config/data/collections`, hold no media files and don't need mounting.
 
-If you can't mount at Jellyfin's paths, map them instead, for example `JELLYFIN_MCP_PATH_MAP: "/media/movies=/data/movies;/media/shows=/data/shows"`.
+On startup, the app log shows one line per library folder, saying whether it's `writable`, `read-only` or `NOT MOUNTED`. To check a single item, run `list_item_files` on it: `visible: true` means the container can see its file.
+
+If you can't mount at Jellyfin's paths, map them instead. For example, with Jellyfin's `/movies` and `/tv` mounted at `/data/movies` and `/data/tv` in the MCP container: `JELLYFIN_MCP_PATH_MAP: "/movies=/data/movies;/tv=/data/tv"`.
 
 Moves and trashing use plain renames, which don't work across filesystems. So the trash folder (`.jellyfin-mcp-trash`) sits inside each library folder, and a rename never moves a file to a different dataset. The trash folder contains a `.ignore` file, so Jellyfin skips it when scanning.
 
