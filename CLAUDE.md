@@ -38,6 +38,12 @@ File tools (`tools/files.py`, admin only) change media on disk. Keep their files
 - **Dry run first.** New write tools default to `dry_run=True`.
 - **Tell Jellyfin.** Call `notify()` (`POST /Library/Media/Updated`) after changing paths.
 
+Radarr and Sonarr tools (`tools/radarr.py`, `tools/sonarr.py`) register only when `RADARR_*` / `SONARR_*` are set. Both apps use one client, `jellyfin_mcp/arr.py` (`ArrClient`: X-Api-Key header, readable errors including validation lists, `command()`, `pick_profile()`, `pick_root_folder()`).
+- **Item lookup.** Tools that act on one item take an app ID, a TMDb/TVDb ID, or a `jellyfin_item_id`, resolved through `resolve_movie` / `resolve`. Sonarr's `resolve` also returns the season and episode numbers when given a Jellyfin season or episode.
+- **Routes.** Check new routes against `src/Radarr.Api.V3/openapi.json` / `src/Sonarr.Api.V3/openapi.json` in each app's repo. Command names (`MoviesSearch`, `EpisodeSearch`, `RenameFiles`…) aren't in the specs; they're the ones the web UIs send.
+- **Admin-only tools.** Renames and deletes through the apps are admin-only and dry run by default.
+- **File-tool hand-off.** The file tools call `arr_owner()` before renaming or trashing. If Radarr or Sonarr tracks the file (matched by file name), they refuse and point to the app's tool. If a configured app is unreachable, they also refuse (fail closed).
+
 Session tools take a session ID or device name. Resolve it with `sessions.resolve_session`, which also refuses devices without remote control. Check `supported_commands(session)` before sending a general command such as volume or `DisplayMessage`.
 
 ## Available Tools
@@ -96,6 +102,16 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `list_trash` | *(admin)* What's in the libraries' `.jellyfin-mcp-trash` folders |
 | `restore_from_trash` | *(admin)* Put a trash entry's files back |
 | `manage_versions` | *(admin)* Merge duplicates into one item with versions, or split them |
+| `radarr_lookup_movie` / `radarr_options` | *(Radarr)* Find movies to add; quality profiles, root folders, tags |
+| `radarr_list_movies` / `radarr_get_movie` | *(Radarr)* Movies by state (missing, below cutoff…); one movie's profile, path, file |
+| `radarr_activity` | *(Radarr)* Download queue and release calendar |
+| `radarr_add_movie` / `radarr_search_movie` / `radarr_update_movie` | *(Radarr)* Add, search now, change profile/monitoring |
+| `radarr_rename_movie` / `radarr_delete_movie` | *(Radarr, admin)* Rename via Radarr; remove from Radarr; dry run by default |
+| `sonarr_lookup_series` / `sonarr_options` | *(Sonarr)* Find series to add; quality profiles, root folders, tags |
+| `sonarr_list_series` / `sonarr_get_series` | *(Sonarr)* Series by state; one series' seasons, profile, path |
+| `sonarr_missing_episodes` / `sonarr_activity` | *(Sonarr)* Aired, monitored episodes without files; queue and calendar |
+| `sonarr_add_series` / `sonarr_search` / `sonarr_update_series` | *(Sonarr)* Add, search series/season/episodes, change profile/monitoring |
+| `sonarr_rename_series` / `sonarr_delete_series` | *(Sonarr, admin)* Rename via Sonarr; remove from Sonarr; dry run by default |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -116,6 +132,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_08_sessions_playback.spec.md` — sessions, remote playback, playback/volume control, messages (needs an open client)
 - `tests/test_09_admin.spec.md` — admin mode gating, logs, plugins, users/devices, restart (run restart last)
 - `tests/test_10_files.spec.md` — file tools on a test copy: inspect, rename, merge/split, trash and restore (needs media mounted)
+- `tests/test_11_radarr_sonarr.spec.md` — Radarr/Sonarr tools on test items, and the file tools deferring to them (needs both configured)
 
 ## Transports
 

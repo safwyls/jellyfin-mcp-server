@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import posixpath
 import re
 from collections.abc import Iterator
 from typing import Any, Literal
@@ -19,6 +20,7 @@ from typing import Any, Literal
 import httpx
 from fastmcp.exceptions import ToolError
 
+from ..arr import ArrClient
 from ..client import JellyfinClient, auth_header, tool_error
 from ..config import Settings
 from ..files import (
@@ -89,8 +91,54 @@ def suggested_name(item: dict, include_provider_id: bool = False) -> str:
     raise tool_error(f"Can't suggest a file name for a {item.get('Type')}.")
 
 
-def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
+def register(
+    tool: ToolRegistrar,
+    jf: JellyfinClient,
+    radarr: ArrClient | None = None,
+    sonarr: ArrClient | None = None,
+) -> None:
     mapper = PathMapper(jf.settings.path_map)
+
+    async def arr_owner(item: dict, local: str) -> tuple[str, str] | None:
+        """If Radarr/Sonarr tracks this exact file, return (owner description, tool to use instead).
+
+        Renaming or trashing a file behind Radarr's or Sonarr's back leaves them reporting it as
+        missing, so the file tools defer to them. Matching is by the file's name, because the
+        apps may mount the media at different paths than Jellyfin. Fails closed: if a configured
+        app can't be reached, the caller is refused rather than risking it.
+        """
+        name = os.path.basename(local)
+
+        def same_file(relative_path: str | None) -> bool:
+            return bool(relative_path) and posixpath.basename(relative_path.replace("\\", "/")) == name
+
+        try:
+            if item.get("Type") == "Movie" and radarr:
+                ids = item.get("ProviderIds") or {}
+                if ids.get("Tmdb"):
+                    movies = await radarr.get("/api/v3/movie", params={"tmdbId": ids["Tmdb"]}) or []
+                elif ids.get("Imdb"):
+                    movies = [m for m in await radarr.get("/api/v3/movie") or [] if m.get("imdbId") == ids["Imdb"]]
+                else:
+                    movies = []
+                for m in movies:
+                    if same_file((m.get("movieFile") or {}).get("relativePath")):
+                        return f"Radarr (movie {m['id']}, '{m.get('title')}')", "radarr_rename_movie"
+            if item.get("Type") == "Episode" and sonarr and item.get("SeriesId"):
+                series_ids = (await jf.get_item(item["SeriesId"], fields="ProviderIds")).get("ProviderIds") or {}
+                series = []
+                if series_ids.get("Tvdb"):
+                    series = await sonarr.get("/api/v3/series", params={"tvdbId": series_ids["Tvdb"]}) or []
+                for s in series:
+                    files = await sonarr.get("/api/v3/episodefile", params={"seriesId": s["id"]}) or []
+                    if any(same_file(f.get("relativePath")) for f in files):
+                        return f"Sonarr (series {s['id']}, '{s.get('title')}')", "sonarr_rename_series"
+        except ToolError as e:
+            raise tool_error(
+                f"Couldn't check whether Radarr/Sonarr manages this file ({e}). Refusing to change it; "
+                "fix that connection and try again."
+            ) from e
+        return None
 
     async def roots() -> list[LibraryRoot]:
         folders = await jf.get("/Library/VirtualFolders") or []
@@ -208,6 +256,10 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             dry_run: True (default) only shows the plan; False renames the files.
         """
         item, local, root = await file_item(item_id, "Renaming")
+        if owner := await arr_owner(item, local):
+            raise tool_error(
+                f"{owner[0]} manages this file. Rename it with {owner[1]} instead, so it keeps tracking the file."
+            )
         target = new_name if new_name is not None else suggested_name(item, include_provider_id)
         with _file_errors():
             plan = plan_rename(local, target, item["Type"], root)
@@ -269,6 +321,12 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             )
         if os.path.normcase(os.path.realpath(local)) == os.path.normcase(os.path.realpath(keep_local)):
             raise tool_error("Both items point at the same file; there is no separate copy to remove.")
+        if owner := await arr_owner(item, local):
+            raise tool_error(
+                f"{owner[0]} tracks this copy as its file, so trashing it would leave it reporting the file "
+                "missing. Trash the other copy instead (swap item_id and duplicate_of), or remove it in "
+                "Radarr/Sonarr."
+            )
 
         directory, main = os.path.split(local)
         companions = companion_files(directory, os.path.splitext(main)[0], main)

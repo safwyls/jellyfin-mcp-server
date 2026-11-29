@@ -86,6 +86,20 @@ Safety rules for every file tool:
 - If any step fails, the completed steps are undone.
 - After a change, Jellyfin is told which paths changed. Renamed files may show up in Jellyfin as new items, so a rename returns the item's earlier watch state, to restore with `set_user_data`.
 
+### Radarr and Sonarr (optional)
+These tools appear only when you set the service's URL and API key (see [Connecting Radarr and Sonarr](#connecting-radarr-and-sonarr)). Every tool that acts on one movie or series accepts a Radarr or Sonarr ID, a TMDb or TVDb ID, or a **Jellyfin item ID**. A Jellyfin ID is matched through its provider IDs, so the model can go straight from a Jellyfin result to Radarr or Sonarr.
+- **Look up and add:** find a movie or series to add (`radarr_lookup_movie`, `sonarr_lookup_series`), see the quality profiles and root folders on offer (`radarr_options`, `sonarr_options`), then add it (`radarr_add_movie`, `sonarr_add_series`). Adding can start a search right away.
+- **What's in each app:** list movies and series, filtered by missing, downloaded, monitored or below their quality cutoff, or by ended or incomplete for series. Inspect one item's profile, path, file quality and media info.
+- **Missing episodes:** monitored episodes that have aired but have no file, for one series or season, or across Sonarr (`sonarr_missing_episodes`).
+- **Search now:** `radarr_search_movie`; `sonarr_search` for a whole series, a season, or specific episodes. A Jellyfin episode ID searches just that episode.
+- **Change settings:** quality profile, monitoring, or minimum availability. For series, monitoring can also be set per season. For example, move a 1080p movie to a 4K profile and search for the upgrade.
+- **Activity:** the download queue (progress, ETA, warnings) and the release calendar.
+- **Admin mode only:** rename files through Radarr or Sonarr (`radarr_rename_movie`, `sonarr_rename_series`), so they keep tracking them, and remove items from either app (`radarr_delete_movie`, `sonarr_delete_series`). Each of these is a dry run by default. Deleting keeps the files unless you pass `delete_files=true`.
+
+The file tools hand over to Radarr and Sonarr:
+- **Tracked files are refused.** `rename_item_files` and `trash_duplicate` refuse a file that Radarr or Sonarr tracks, and point to the Radarr or Sonarr tool to use instead. Renaming a tracked file behind their back would leave them reporting it missing.
+- **They fail closed.** If a configured app can't be reached, the file tools refuse rather than guess.
+
 ## Requirements
 
 - Python 3.11+ (required by FastMCP 4)
@@ -130,7 +144,11 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 | `standard` *(default)* | Read tools, plus: scans and scheduled tasks; watch state and favorites; playlist and collection editing; metadata edits, refreshes and re-identification; artwork; subtitle downloads; and playback control on devices | 45 |
 | `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only) (server logs, plugins and updates, users and devices, server restart) and the [file tools](#file-management-admin-mode-only) (rename, merge, trash and restore) | 55 |
 
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`, `rename_item_files` and `trash_duplicate`. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
+These counts are without Radarr and Sonarr. Each one adds tools once configured:
+- **Radarr:** 5 read tools, 3 more in `standard`, and 2 more in `admin`.
+- **Sonarr:** 6 read tools, 3 more in `standard`, and 2 more in `admin`.
+
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`, `rename_item_files` and `trash_duplicate`. With Radarr or Sonarr configured, `radarr_rename_movie`, `radarr_delete_movie`, `sonarr_rename_series` and `sonarr_delete_series` are destructive too. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
 ## Running locally
 
@@ -167,6 +185,9 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 | `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`, `http`, or `sse` |
 | `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | `0.0.0.0` / `8000` / `/mcp` | Listen address and endpoint path |
 | `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
+| `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Optional: enables the Radarr tools. Use the URL as reached from the container, including any URL base, e.g. `http://192.168.0.3:7878`. |
+| `SONARR_URL` / `SONARR_API_KEY` | *(empty)* | Optional: enables the Sonarr tools, e.g. `http://192.168.0.3:8989`. |
+| `ARR_VERIFY_SSL` | `true` | Set `false` only if Radarr/Sonarr use https with a self-signed certificate |
 | `JELLYFIN_MCP_PATH_MAP` | *(empty)* | File tools only: where Jellyfin's library paths are mounted in this container, as `jellyfin_path=container_path;…`. Leave empty when they're mounted at the same paths Jellyfin uses. |
 
 `GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
@@ -242,6 +263,22 @@ On startup, the app log shows one line per library folder, saying whether it's `
 If you can't mount at Jellyfin's paths, map them instead. For example, with Jellyfin's `/movies` and `/tv` mounted at `/data/movies` and `/data/tv` in the MCP container: `JELLYFIN_MCP_PATH_MAP: "/movies=/data/movies;/tv=/data/tv"`.
 
 Moves and trashing use plain renames, which don't work across filesystems. So the trash folder (`.jellyfin-mcp-trash`) sits inside each library folder, and a rename never moves a file to a different dataset. The trash folder contains a `.ignore` file, so Jellyfin skips it when scanning.
+
+### Connecting Radarr and Sonarr
+
+Add each app's address and API key to the MCP app's environment. Find the key in each app under **Settings → General → Security**. Use the NAS's LAN IP and the app's port, plus any URL base set in the app (**Settings → General → URL Base**):
+
+```yaml
+    environment:
+      RADARR_URL: http://192.168.0.3:7878
+      RADARR_API_KEY: your-radarr-api-key
+      SONARR_URL: http://192.168.0.3:8989
+      SONARR_API_KEY: your-sonarr-api-key
+```
+
+On startup, the app log shows `Connected to Radarr <version>` and `Connected to Sonarr <version>`, or the reason it couldn't connect. The mode line ends with `(with Radarr, Sonarr)`. Leave a service's two settings unset to turn its tools off. Setting only one of the two is refused at startup.
+
+The Radarr and Sonarr tools don't need media mounted: they ask the apps to do the work. If you also use the file tools, mounted media is still required for files Radarr and Sonarr don't track.
 
 ## Connecting a client
 
