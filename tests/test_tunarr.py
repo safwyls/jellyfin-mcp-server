@@ -75,6 +75,19 @@ def body_of(request):
     return json.loads(request.content)
 
 
+def jellyfin_items(request):
+    """GET /Items: the show's episodes by ParentId; for Genres=Comedy, the show and the movie."""
+    params = request.url.params
+    if params.get("ParentId") == "ssss0001":
+        found = JF_EPISODES
+    elif "Comedy" in params.get("Genres", "").split("|"):
+        wanted = params["IncludeItemTypes"].split(",")
+        found = [i for i in (JF_ITEMS["ssss0001"], JF_ITEMS["bbbb0001"]) if i["Type"] in wanted]
+    else:
+        found = []
+    return httpx.Response(200, json={"Items": found, "TotalRecordCount": len(found)})
+
+
 @pytest.fixture
 def tunarr(jf):
     jf.get(f"{T}/channels").respond(json=[MOVIES, CARTOONS])
@@ -95,9 +108,7 @@ def tunarr(jf):
     })
     jf.get("/Items/ssss0001").respond(json=JF_ITEMS["ssss0001"])
     jf.get("/Items/bbbb0001").respond(json=JF_ITEMS["bbbb0001"])
-    jf.children = jf.get("/Items").mock(side_effect=lambda r: httpx.Response(200, json=(
-        {"Items": JF_EPISODES, "TotalRecordCount": 3} if r.url.params.get("ParentId") == "ssss0001"
-        else {"Items": [], "TotalRecordCount": 0})))
+    jf.children = jf.get("/Items").mock(side_effect=jellyfin_items)
     return jf
 
 
@@ -305,6 +316,21 @@ async def test_update_channel_keeps_other_settings(tunarr, mcp_tunarr):
     assert out["changed"] == {"name": "Toons", "on_demand": True, "transcode_config": "Low"}
 
 
+async def test_channel_icons(tunarr, mcp_tunarr):
+    url = "http://tunarr.test:8000/images/uploads/abc.webp"
+    created = tunarr.post(f"{T}/channels").mock(side_effect=lambda r: httpx.Response(201, json=body_of(r)["channel"]))
+    await call(mcp_tunarr, "tunarr_create_channel", name="Comedy", icon_url=url)
+    assert body(created)["channel"]["icon"] == {**CARTOONS["icon"], "path": url}
+
+    updated = tunarr.put(f"{T}/channels/c1").mock(side_effect=lambda r: httpx.Response(200, json=body_of(r)))
+    out = await call(mcp_tunarr, "tunarr_update_channel", channel=1, icon_url=url)
+    assert body(updated)["icon"] == {**CARTOONS_FULL["icon"], "path": url} and out["changed"] == {"icon_url": url}
+    await call(mcp_tunarr, "tunarr_update_channel", channel=1, icon_url="")
+    assert body(updated)["icon"]["path"] == ""
+    err = await call_error(mcp_tunarr, "tunarr_update_channel", channel=1, icon_url="C:/icons/a.webp")
+    assert "must be an http(s) URL" in err
+
+
 async def test_update_channel_needs_a_change(tunarr, mcp_tunarr):
     assert "Nothing to change" in await call_error(mcp_tunarr, "tunarr_update_channel", channel=1)
 
@@ -349,6 +375,31 @@ async def test_add_dry_run_and_duplicates(tunarr, mcp_tunarr):
     assert not route.called
     assert out["dry_run"] is True and out["would_add"] == 2 and out["would_add_hours"] == 0.7
     assert "already_on_channel" not in out
+
+
+async def test_add_by_genre(tunarr, mcp_tunarr):
+    route = tunarr.post(f"{T}/channels/c1/programming").respond(json={"totalPrograms": 4})
+    out = await call(mcp_tunarr, "tunarr_add_to_channel", channel=1, genres="Comedy, Drama")
+    genre_query = next(c.request.url.params for c in tunarr.children.calls if "Genres" in c.request.url.params)
+    assert genre_query["Genres"] == "Comedy|Drama" and genre_query["IncludeItemTypes"] == "Movie,Series"
+    assert genre_query["userId"] == "u-alice" and genre_query["Recursive"] == "true"
+    # The show became its episodes (EP1 is already on the channel, the third isn't in Tunarr).
+    assert [i["id"] for i in body(route)["lineup"]] == ["p-ep2", "p-mov"]
+    assert out["added"] == 2 and out["by_type"] == {"episode": 1, "movie": 1}
+
+
+async def test_add_by_genre_and_type(tunarr, mcp_tunarr):
+    out = await call(mcp_tunarr, "tunarr_add_to_channel", channel=1, genres="Comedy", media_types="Movie",
+                     dry_run=True)
+    assert out["would_add"] == 1 and out["sample"] == ["Alien (1979)"]
+
+
+async def test_add_by_unknown_genre_or_type(tunarr, mcp_tunarr):
+    out = await call(mcp_tunarr, "tunarr_add_to_channel", channel=1, genres="Polka", dry_run=True)
+    assert out["would_add"] == 0 and any("Polka" in n for n in out["notes"])
+    err = await call_error(mcp_tunarr, "tunarr_add_to_channel", channel=1, genres="Comedy", media_types="Book")
+    assert "Unknown media type(s) Book" in err
+    assert "item IDs, genres" in await call_error(mcp_tunarr, "tunarr_add_to_channel", channel=1)
 
 
 async def test_add_with_nothing_new_posts_nothing(tunarr, mcp_tunarr):
