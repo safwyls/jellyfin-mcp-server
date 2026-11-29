@@ -124,6 +124,19 @@ def test_mcp_endpoint_requires_token(http_app, headers):
     assert r.status_code == 401
 
 
+def test_healthcheck_fails_when_nothing_listens(monkeypatch):
+    import socket
+
+    from jellyfin_mcp import healthcheck
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        free_port = s.getsockname()[1]
+    monkeypatch.setenv("MCP_PORT", str(free_port))
+    monkeypatch.delenv("MCP_TLS_CERT", raising=False)
+    assert healthcheck.main() == 1
+
+
 def test_stdio_mode_has_no_auth():
     settings = make_settings(MCP_AUTH_TOKEN="s3cret")  # transport defaults to stdio
     assert create_server(settings).auth is None

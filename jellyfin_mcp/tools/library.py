@@ -36,20 +36,37 @@ _COUNT_FIELDS = {
 }
 
 
+async def library_folders(jf: JellyfinClient) -> list[dict]:
+    """Libraries as /Library/VirtualFolders shapes them (ItemId, Name, CollectionType, Locations).
+
+    That route needs admin rights, so user mode lists the caller's own library views instead
+    (only the libraries they can see, and no folder paths).
+    """
+    if not jf.user_mode:
+        return await jf.get("/Library/VirtualFolders") or []
+    user_id = await jf.user_id()
+    if await jf.uses_user_query_routes():
+        views = await jf.get("/UserViews", params={"userId": user_id})
+    else:
+        views = await jf.get(f"/Users/{user_id}/Views")
+    return [
+        {"ItemId": v.get("Id", ""), "Name": v.get("Name", ""), "CollectionType": v.get("CollectionType", "unknown")}
+        for v in (views or {}).get("Items", [])
+    ]
+
+
 def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
-    @tool("read")
+    @tool("read", user_safe=True)
     async def list_libraries() -> list[dict]:
         """List all Jellyfin media libraries with their IDs, names, types, and folder paths."""
-        folders = await jf.get("/Library/VirtualFolders")
-        return [
-            {
-                "id": f.get("ItemId", ""),
-                "name": f["Name"],
-                "type": f.get("CollectionType", "unknown"),
-                "locations": f.get("Locations", []),
-            }
-            for f in folders
-        ]
+        folders = await library_folders(jf)
+        out = []
+        for f in folders:
+            entry = {"id": f.get("ItemId", ""), "name": f["Name"], "type": f.get("CollectionType", "unknown")}
+            if "Locations" in f:
+                entry["locations"] = f["Locations"]
+            out.append(entry)
+        return out
 
     @tool("write", idempotent=True)
     async def scan_all_libraries() -> str:
@@ -67,7 +84,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         await jf.post(f"/Items/{library_id}/Refresh", json={"Recursive": True})
         return f"Library scan triggered for {library_id}."
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_library_stats(user: str | None = None) -> dict:
         """Count items on the server: totals by type, plus per-library counts.
 
@@ -78,7 +95,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         user_id = await jf.user_id(user)
         counts_raw, folders = await asyncio.gather(
             jf.get("/Items/Counts", params={"userId": user_id}),
-            jf.get("/Library/VirtualFolders"),
+            library_folders(jf),
         )
         totals = {
             label: counts_raw[key]

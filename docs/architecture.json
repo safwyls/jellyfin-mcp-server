@@ -1,0 +1,423 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Jellyfin MCP Server",
+    "output": "architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/safwyls/jellyfin-mcp-server",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "cf3c44edb7f0cbe7e90689945ca19bf6be407c60"
+    },
+    "views": [
+      {
+        "id": "user-path",
+        "label": "Jellyfin users",
+        "focus": [
+          "claude",
+          "edge",
+          "tunnel",
+          "usermode",
+          "links",
+          "jellyfin",
+          "seerr"
+        ],
+        "note": "Each person's link runs every tool with their own Jellyfin sign-in."
+      },
+      {
+        "id": "admin-path",
+        "label": "Admin access",
+        "focus": [
+          "claude",
+          "edge",
+          "tunnel",
+          "admin",
+          "claudecode",
+          "jellyfin",
+          "arr",
+          "media"
+        ],
+        "note": "The admin container stays private: the MCP portal or Claude Code on the LAN, both with MCP_AUTH_TOKEN."
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "claude",
+      "type": "external",
+      "label": "Claude web / mobile",
+      "sublabel": "custom connectors",
+      "brand": "claude",
+      "pos": [
+        0,
+        290
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "claudecode",
+      "type": "external",
+      "label": "Claude Code",
+      "sublabel": "on the LAN",
+      "brand": "claude",
+      "pos": [
+        0,
+        460
+      ],
+      "size": [
+        170,
+        64
+      ]
+    },
+    {
+      "id": "edge",
+      "type": "security",
+      "label": "Cloudflare edge",
+      "sublabel": "HTTPS, Access, MCP portal",
+      "brand": "cloudflare",
+      "pos": [
+        250,
+        290
+      ],
+      "size": [
+        180,
+        64
+      ],
+      "tag": "Access on /connect"
+    },
+    {
+      "id": "tunnel",
+      "type": "cloud",
+      "label": "cloudflared",
+      "sublabel": "outbound tunnel",
+      "brand": "cloudflare",
+      "pos": [
+        510,
+        290
+      ],
+      "size": [
+        160,
+        64
+      ],
+      "sources": [
+        {
+          "path": "compose.users.yaml",
+          "label": "compose"
+        }
+      ]
+    },
+    {
+      "id": "usermode",
+      "type": "backend",
+      "label": "jellyfin-mcp (user)",
+      "sublabel": "/connect, /u/<secret>/mcp",
+      "pos": [
+        800,
+        200
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "tag": "28 user_safe tools",
+      "sources": [
+        {
+          "path": "jellyfin_mcp/links.py",
+          "label": "links"
+        },
+        {
+          "path": "jellyfin_mcp/connect.py",
+          "label": "/connect"
+        },
+        {
+          "path": "jellyfin_mcp/registry.py",
+          "label": "registry"
+        }
+      ]
+    },
+    {
+      "id": "admin",
+      "type": "backend",
+      "label": "jellyfin-mcp (admin)",
+      "sublabel": ":8000/mcp, bearer token",
+      "pos": [
+        800,
+        380
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "jellyfin_mcp/server.py",
+          "label": "server"
+        },
+        {
+          "path": "jellyfin_mcp/tools/files.py",
+          "label": "file tools"
+        }
+      ]
+    },
+    {
+      "id": "links",
+      "type": "database",
+      "label": "links.json",
+      "sublabel": "hashed secrets, tokens",
+      "pos": [
+        800,
+        60
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "jellyfin_mcp/links.py",
+          "label": "LinkStore"
+        }
+      ]
+    },
+    {
+      "id": "jellyfin",
+      "type": "backend",
+      "label": "Jellyfin",
+      "sublabel": "REST API",
+      "pos": [
+        1120,
+        290
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "jellyfin_mcp/client.py",
+          "label": "client"
+        }
+      ]
+    },
+    {
+      "id": "seerr",
+      "type": "backend",
+      "label": "Seerr",
+      "sublabel": "/api/v1 requests",
+      "pos": [
+        1120,
+        120
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "jellyfin_mcp/tools/seerr.py",
+          "label": "seerr tools"
+        }
+      ]
+    },
+    {
+      "id": "arr",
+      "type": "backend",
+      "label": "Radarr / Sonarr",
+      "sublabel": "/api/v3",
+      "pos": [
+        1120,
+        470
+      ],
+      "size": [
+        170,
+        64
+      ],
+      "sources": [
+        {
+          "path": "jellyfin_mcp/arr.py",
+          "label": "ArrClient"
+        }
+      ]
+    },
+    {
+      "id": "media",
+      "type": "database",
+      "label": "Media folders",
+      "sublabel": "library files on disk",
+      "pos": [
+        800,
+        580
+      ],
+      "size": [
+        190,
+        64
+      ],
+      "sources": [
+        {
+          "path": "jellyfin_mcp/files.py",
+          "label": "files"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Cloudflare",
+      "wraps": [
+        "edge"
+      ],
+      "rect": [
+        220,
+        260,
+        240,
+        114
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Home LAN (TrueNAS)",
+      "wraps": [
+        "tunnel",
+        "usermode",
+        "admin",
+        "links",
+        "jellyfin",
+        "seerr",
+        "arr",
+        "media"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "claude-edge",
+      "from": "claude",
+      "to": "edge",
+      "label": "HTTPS",
+      "variant": "emphasis",
+      "labelAt": [
+        200,
+        310
+      ]
+    },
+    {
+      "id": "edge-tunnel",
+      "from": "edge",
+      "to": "tunnel",
+      "variant": "emphasis"
+    },
+    {
+      "id": "tunnel-user",
+      "from": "tunnel",
+      "to": "usermode",
+      "label": "public hostname",
+      "variant": "emphasis"
+    },
+    {
+      "id": "tunnel-admin",
+      "from": "tunnel",
+      "to": "admin",
+      "label": "portal, bearer",
+      "variant": "security"
+    },
+    {
+      "id": "code-admin",
+      "from": "claudecode",
+      "to": "admin",
+      "label": "bearer token",
+      "variant": "security",
+      "fromSide": "right",
+      "toSide": "left",
+      "route": "auto",
+      "via": [
+        [
+          630,
+          492
+        ],
+        [
+          630,
+          412
+        ]
+      ]
+    },
+    {
+      "id": "user-links",
+      "from": "usermode",
+      "to": "links",
+      "label": "link lookup"
+    },
+    {
+      "id": "user-jellyfin",
+      "from": "usermode",
+      "to": "jellyfin",
+      "label": "caller's token",
+      "variant": "emphasis"
+    },
+    {
+      "id": "user-seerr",
+      "from": "usermode",
+      "to": "seerr",
+      "label": "X-API-User"
+    },
+    {
+      "id": "admin-jellyfin",
+      "from": "admin",
+      "to": "jellyfin",
+      "label": "API key"
+    },
+    {
+      "id": "admin-arr",
+      "from": "admin",
+      "to": "arr",
+      "label": "X-Api-Key"
+    },
+    {
+      "id": "admin-media",
+      "from": "admin",
+      "to": "media",
+      "label": "file tools",
+      "variant": "dashed",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelAt": [
+        895,
+        505
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "User mode",
+      "items": [
+        "Quick Connect at /connect gives each person a personal link",
+        "Every call uses that person's Jellyfin token; no API key",
+        "Seerr calls run as them, so their approval rules apply"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Admin mode",
+      "items": [
+        "Full tool set, including file and Radarr/Sonarr tools",
+        "Private: reached through the MCP portal or on the LAN",
+        "File changes go through plans, trash and dry runs"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Security",
+      "items": [
+        "Access guards /connect; link secrets guard /u/ and /mcp",
+        "Sign-ins limited per visitor (CF-Connecting-IP)",
+        "No published ports: the tunnel connects outward"
+      ]
+    }
+  ]
+}

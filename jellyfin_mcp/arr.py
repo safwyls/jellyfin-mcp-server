@@ -58,11 +58,12 @@ class ArrClient:
         params: dict[str, Any] | None = None,
         json: Any = None,
         timeout: float | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
         where = f"{method} {path}"
         try:
             r = await self._client().request(
-                method, path, params=params, json=json,
+                method, path, params=params, json=json, headers=headers,
                 timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
             )
         except httpx.ConnectError as e:

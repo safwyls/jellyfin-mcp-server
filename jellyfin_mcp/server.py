@@ -12,9 +12,11 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from . import connect
 from .arr import ArrClient, check_arr_connection
 from .client import JellyfinClient, check_connection
 from .config import ConfigError, Settings, load_dotenv_files, load_settings
+from .links import LinkStore, LinkVerifier, RedactLinkSecrets
 from .registry import ToolRegistrar
 from .tools import (
     admin,
@@ -61,8 +63,25 @@ other Radarr/Sonarr tools are fine for titles that are already added.
 """
 
 
+_USER_MODE_INSTRUCTIONS = """\
+Tools for one Jellyfin media server, acting as the signed-in user who owns this connection: their
+libraries, watch history, favorites, playlists and devices. IDs come from list/search/browse tools;
+never guess them. Use browse_library for filtered listings (genre, person, studio, year, watched,
+favorites), search_media for keyword lookups, and the shows tools for seasons, episodes and next-up.
+To play or control something on one of the user's devices, call list_sessions first and use its
+session ID or device name.
+"""
+_USER_MODE_SEERR = """\
+To get a movie or show that isn't in the library, find it with seerr_search and request it with
+seerr_request; the request is made in the user's name. Use seerr_request_status or
+seerr_list_requests to answer "is my request ready yet?".
+"""
+
+
 def build_instructions(settings: Settings) -> str:
     """Server instructions for the model, including routing rules for the configured services."""
+    if settings.user_mode:
+        return _USER_MODE_INSTRUCTIONS + (_USER_MODE_SEERR if settings.seerr else "")
     parts = [INSTRUCTIONS]
     has_arr = bool(settings.radarr or settings.sonarr)
     if has_arr:
@@ -92,12 +111,19 @@ def create_server(
     *,
     http_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastMCP:
-    """Create the MCP server. ``http_transport`` lets tests swap in a mock Jellyfin."""
-    auth = (
-        StaticBearerVerifier(settings.auth_token)
-        if settings.transport != "stdio" and settings.auth_token
-        else None
-    )
+    """Create the MCP server. ``http_transport`` lets tests swap in a mock Jellyfin.
+
+    In user mode, people connect with personal links from /connect (Jellyfin Quick Connect)
+    and every tool call runs as the link's Jellyfin user.
+    """
+    links = LinkStore(settings.data_dir) if settings.user_mode else None
+    auth: TokenVerifier | None
+    if links is not None:
+        auth = LinkVerifier(links, mcp_path=settings.path)
+    elif settings.transport != "stdio" and settings.auth_token:
+        auth = StaticBearerVerifier(settings.auth_token)
+    else:
+        auth = None
     mcp = FastMCP("jellyfin", instructions=build_instructions(settings), auth=auth)
 
     @mcp.custom_route("/health", methods=["GET"])
@@ -105,7 +131,10 @@ def create_server(
         """Unauthenticated liveness check for Docker / TrueNAS health checks."""
         return JSONResponse({"status": "ok"})
 
-    jf = JellyfinClient(settings, transport=http_transport)
+    if links is not None:
+        connect.register_routes(mcp, connect.QuickConnectFlow(settings, links, transport=http_transport))
+
+    jf = JellyfinClient(settings, transport=http_transport, links=links)
     tool = ToolRegistrar(mcp, settings)
     for module in (
         library,
@@ -139,6 +168,8 @@ def create_server(
         seerr.register(tool, jf, ArrClient(settings.seerr, transport=http_transport),
                        radarr=radarr_client, sonarr=sonarr_client)
 
+    if links is not None:
+        log.info("User mode: %d personal link(s); new ones at %s/connect", len(links), settings.public_url)
     services = [s.name for s in (settings.radarr, settings.sonarr, settings.seerr) if s]
     log.info(
         "Mode '%s': %d tools enabled%s%s",
@@ -167,7 +198,7 @@ def main() -> None:
         mcp.run(show_banner=False)
         return
 
-    if not settings.auth_token:
+    if not settings.auth_token and not settings.user_mode:
         log.warning(
             "MCP_AUTH_TOKEN is not set; the MCP endpoint is open to anyone who can reach it."
         )
@@ -177,10 +208,22 @@ def main() -> None:
             check_arr_connection(service)
     if settings.mode == "admin":
         files.log_mount_status(settings)
+    # Link secrets travel in request paths; keep them out of the access log.
+    logging.getLogger("uvicorn.access").addFilter(RedactLinkSecrets())
     mcp.run(
         transport=settings.transport,  # type: ignore[arg-type]
         host=settings.host,
         port=settings.port,
         path=settings.path,
         show_banner=False,
+        **http_options(settings),
     )
+
+
+def http_options(settings: Settings) -> dict:
+    """Extra run() options for HTTP: TLS when a certificate is configured."""
+    options: dict = {}
+    if settings.tls_cert:
+        options["uvicorn_config"] = {"ssl_certfile": settings.tls_cert, "ssl_keyfile": settings.tls_key}
+        log.info("Serving HTTPS with %s", settings.tls_cert)
+    return options

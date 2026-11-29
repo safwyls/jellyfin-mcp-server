@@ -19,7 +19,7 @@ _CONCURRENCY = 8
 def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
     # Reversible per-user state, so not flagged destructive; marking unplayed does
     # reset progress and play count (noted in the docstring).
-    @tool("write", idempotent=True)
+    @tool("write", idempotent=True, user_safe=True)
     async def set_user_data(
         item_ids: str,
         played: bool | None = None,

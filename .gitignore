@@ -6,3 +6,9 @@ __pycache__/
 CLAUDE.local.md
 upload-to-remote.sh
 .pytest_cache/
+# User-mode personal links (hold Jellyfin tokens)
+data/
+# Archify byproducts next to docs/architecture.html (local paths, editor session, check screenshots)
+docs/*.delivery.json
+docs/*.editor-session.json
+docs/*.visual-check.*
