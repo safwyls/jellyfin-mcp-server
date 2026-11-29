@@ -13,20 +13,36 @@ import httpx
 from fastmcp.exceptions import ToolError
 
 from .config import Settings
+from .links import Link, LinkStore, current_link
 
 log = logging.getLogger("jellyfin_mcp")
+
+# How a personal link's Quick Connect sign-in shows up in the user's Jellyfin devices.
+LINK_DEVICE = "Jellyfin MCP link"
 
 # Oldest Jellyfin release these tools are written against.
 MIN_SUPPORTED_VERSION = (10, 8)
 _USERS_TTL_SECONDS = 300
 
 
-def auth_header(api_key: str) -> str:
-    return (
-        f'MediaBrowser Token="{api_key}", '
-        f'Client="JellyfinMCP", Version="1.0.0", '
-        f'DeviceId="jellyfin-mcp", Device="Jellyfin MCP Server"'
-    )
+CLIENT_NAME = "JellyfinMCP"
+DEVICE_ID = "jellyfin-mcp"
+
+
+def auth_header(
+    token: str | None,
+    device_id: str = DEVICE_ID,
+    device: str = "Jellyfin MCP Server",
+) -> str:
+    """Jellyfin's MediaBrowser auth header. Without a token it only identifies the client."""
+    fields = {"Token": token} if token else {}
+    fields.update(Client=CLIENT_NAME, Version="1.0.0", DeviceId=device_id, Device=device)
+    return "MediaBrowser " + ", ".join(f'{k}="{v}"' for k, v in fields.items())
+
+
+def same_id(a: str | None, b: str | None) -> bool:
+    """Compare Jellyfin GUIDs, which appear both with and without dashes."""
+    return bool(a and b) and a.replace("-", "").lower() == b.replace("-", "").lower()
 
 
 def parse_version(version: str | None) -> tuple[int, ...]:
@@ -82,7 +98,18 @@ def error_for_response(response: httpx.Response, method: str, path: str) -> Tool
 
 
 class JellyfinClient:
-    def __init__(self, settings: Settings, transport: httpx.AsyncBaseTransport | None = None):
+    """Talks to Jellyfin with the API key, or in user mode with the caller's own token.
+
+    In user mode there is no API key: every request uses the Jellyfin token of the link
+    the MCP request came in on, and fails if there is none.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        transport: httpx.AsyncBaseTransport | None = None,
+        links: LinkStore | None = None,
+    ):
         self.settings = settings
         self._transport = transport
         self._http: httpx.AsyncClient | None = None
@@ -90,19 +117,53 @@ class JellyfinClient:
         self._users_fetched_at = 0.0
         self._default_user_id: str | None = None
         self._version: tuple[int, ...] | None = None
+        self.links = links
+        if settings.user_mode and links is None:
+            raise ValueError("User mode needs a LinkStore.")
+
+    @property
+    def user_mode(self) -> bool:
+        return self.settings.user_mode
 
     # -- low-level -----------------------------------------------------------
 
     def _client(self) -> httpx.AsyncClient:
         if self._http is None:
+            # User mode sets no default credentials, so nothing can fall back to an admin key.
+            headers = {} if self.user_mode else {"Authorization": auth_header(self.settings.jellyfin_api_key)}
             self._http = httpx.AsyncClient(
                 base_url=self.settings.jellyfin_url,
-                headers={"Authorization": auth_header(self.settings.jellyfin_api_key)},
+                headers=headers,
                 timeout=30.0,
                 verify=self.settings.jellyfin_verify_ssl,
                 transport=self._transport,
             )
         return self._http
+
+    def caller(self) -> Link:
+        """User mode: the link (and so the Jellyfin user) this tool call runs as."""
+        link = current_link(self.links) if self.links else None
+        if link is None:
+            raise tool_error(
+                "This connection isn't signed in to Jellyfin. Get a personal link at "
+                f"{self.settings.public_url}/connect and connect with that."
+            )
+        return link
+
+    def _request_headers(self) -> tuple[dict[str, str] | None, Link | None]:
+        if not self.user_mode:
+            return None, None
+        link = self.caller()
+        return {"Authorization": auth_header(link.token, device_id=link.device_id, device=LINK_DEVICE)}, link
+
+    def _revoked(self, link: Link) -> ToolError:
+        """Jellyfin stopped accepting a link's token (signed out or device removed)."""
+        if self.links:
+            self.links.remove(link.id)
+        return tool_error(
+            "Jellyfin no longer accepts this link's sign-in (it was signed out or the device was "
+            f"removed). Get a new link at {self.settings.public_url}/connect."
+        )
 
     async def request(
         self,
@@ -114,16 +175,20 @@ class JellyfinClient:
         timeout: float | None = None,
     ) -> Any:
         """Send a request. ``timeout`` overrides the 30 s default for slow calls."""
+        headers, link = self._request_headers()
         with self._transport_errors(method, path):
             r = await self._client().request(
                 method,
                 path,
                 params=params,
                 json=json,
+                headers=headers,
                 timeout=timeout if timeout is not None else httpx.USE_CLIENT_DEFAULT,
             )
 
         if r.is_error:
+            if r.status_code == 401 and link is not None:
+                raise self._revoked(link)
             raise error_for_response(r, method, path)
         if r.status_code == 204 or not r.content:
             return None
@@ -157,10 +222,13 @@ class JellyfinClient:
         self, path: str, params: dict[str, Any] | None = None, timeout: float = 120.0
     ) -> AsyncIterator[str]:
         """Yield a text response line by line without holding the whole body in memory."""
+        headers, link = self._request_headers()
         with self._transport_errors("GET", path):
-            async with self._client().stream("GET", path, params=params, timeout=timeout) as r:
+            async with self._client().stream("GET", path, params=params, headers=headers, timeout=timeout) as r:
                 if r.is_error:
                     await r.aread()
+                    if r.status_code == 401 and link is not None:
+                        raise self._revoked(link)
                     raise error_for_response(r, "GET", path)
                 async for line in r.aiter_lines():
                     yield line
@@ -183,7 +251,8 @@ class JellyfinClient:
     async def server_version(self) -> tuple[int, ...]:
         """Jellyfin version as a tuple, fetched once. Used to pick version-specific routes."""
         if self._version is None:
-            info = await self.get("/System/Info")
+            # The public route needs no admin rights, which user mode doesn't have.
+            info = await self.get("/System/Info/Public" if self.user_mode else "/System/Info")
             self._version = parse_version(info.get("Version"))
         return self._version
 
@@ -237,7 +306,14 @@ class JellyfinClient:
         """Resolve a Jellyfin username to its ID (defaults to JELLYFIN_USERNAME).
 
         API-key auth doesn't support /Users/Me, so users are looked up by name.
+        In user mode it is always the caller, and naming anyone else is refused.
         """
+        if self.user_mode:
+            link = self.caller()
+            if username and username.strip().lower() != link.user_name.lower():
+                raise tool_error(f"This connection belongs to {link.user_name}; it can't act for '{username}'.")
+            return link.user_id
+
         wanted = (username or self.settings.jellyfin_username).strip()
         is_default = not username or wanted.lower() == self.settings.jellyfin_username.lower()
         if is_default and self._default_user_id:
@@ -263,10 +339,12 @@ def check_connection(settings: Settings) -> None:
 
     Uses a short-lived sync request so it can run before the server's event loop starts.
     """
+    # User mode has no API key; the public route still reports the version.
+    route = "/System/Info/Public" if settings.user_mode else "/System/Info"
     try:
         r = httpx.get(
-            f"{settings.jellyfin_url}/System/Info",
-            headers={"Authorization": auth_header(settings.jellyfin_api_key)},
+            f"{settings.jellyfin_url}{route}",
+            headers={"Authorization": auth_header(settings.jellyfin_api_key or None)},
             timeout=10.0,
             verify=settings.jellyfin_verify_ssl,
         )
@@ -281,12 +359,12 @@ def check_connection(settings: Settings) -> None:
         log.warning("Jellyfin at %s rejected the API key (401).", settings.jellyfin_url)
         return
     if r.is_error:
-        log.warning("Jellyfin at %s returned %s for /System/Info.", settings.jellyfin_url, r.status_code)
+        log.warning("Jellyfin at %s returned %s for %s.", settings.jellyfin_url, r.status_code, route)
         return
     try:
         info = r.json()
     except ValueError:
-        log.warning("%s/System/Info did not return JSON. Is JELLYFIN_URL correct?", settings.jellyfin_url)
+        log.warning("%s%s did not return JSON. Is JELLYFIN_URL correct?", settings.jellyfin_url, route)
         return
     version = info.get("Version", "unknown")
     log.info(

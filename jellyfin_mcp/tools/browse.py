@@ -21,7 +21,7 @@ def _page(data: dict) -> dict:
 
 
 def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
-    @tool("read")
+    @tool("read", user_safe=True)
     async def search_media(
         query: str,
         media_type: str | None = None,
@@ -47,7 +47,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             params["IncludeItemTypes"] = media_type
         return _page(await jf.items(params))
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_item_details(item_id: str, user: str | None = None) -> dict:
         """Get detailed information about a specific Jellyfin item (album, track, movie, etc.).
 
@@ -75,7 +75,8 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
                 {"name": p["Name"], "id": p.get("Id", ""), "role": p.get("Role", ""), "type": p.get("Type", "")}
                 for p in people[:20]
             ]
-        if path := data.get("Path"):
+        # Server file paths mean nothing to people using their own link; leave them out there.
+        if (path := data.get("Path")) and not jf.user_mode:
             detail["path"] = path
         if container := data.get("Container"):
             detail["container"] = container
@@ -89,7 +90,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             detail["provider_ids"] = prov_ids
         return detail
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def browse_library(
         library_id: str | None = None,
         media_type: str | None = None,
@@ -162,7 +163,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             params["Filters"] = ",".join(filters)
         return _page(await jf.items(params))
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_recent_items(
         media_type: str | None = None,
         limit: int = 20,
@@ -184,7 +185,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             params["IncludeItemTypes"] = media_type
         return _page(await jf.items(params))
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_similar_items(item_id: str, limit: int = 10) -> list[dict]:
         """Get items similar to a given item (works for albums, movies, series, etc.).
 
@@ -197,7 +198,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         )
         return summarize_items(data.get("Items", []))
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_continue_watching(
         media_type: str | None = None,
         limit: int = 20,
@@ -223,7 +224,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             params["IncludeItemTypes"] = media_type
         return _page(await jf.items(params))
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def list_genres(
         library_id: str | None = None,
         media_type: str | None = None,
@@ -258,7 +259,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             "genres": [{"id": g["Id"], "name": g.get("Name", "")} for g in data.get("Items", [])],
         }
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def search_people(
         query: str,
         person_type: str | None = None,
@@ -277,7 +278,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         data = await jf.get("/Persons", params=params)
         return [{"id": p["Id"], "name": p.get("Name", "")} for p in data.get("Items", [])]
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def find_media_by_quality(
         media_type: str = "Movie",
         library_id: str | None = None,

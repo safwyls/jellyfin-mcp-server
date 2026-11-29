@@ -14,7 +14,10 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 - `jellyfin_mcp/server.py` — `create_server(settings)`, auth, `/health`, `main()` (the `jellyfin-mcp` command)
 - `jellyfin_mcp/config.py` — `Settings` from env vars, plus `JELLYFIN_MCP_MODE` levels
 - `jellyfin_mcp/client.py` — `JellyfinClient`: maps HTTP errors to readable `ToolError`s, caches the user lookup and server version
-- `jellyfin_mcp/registry.py` — `ToolRegistrar`. Register tools with `@tool("read" | "write" | "admin", destructive=..., idempotent=..., read_only=...)`. The level decides which modes include the tool and sets its MCP annotations. Admin tools that only read pass `read_only=True`.
+- `jellyfin_mcp/registry.py` — `ToolRegistrar`. Register tools with `@tool("read" | "write" | "admin", destructive=..., idempotent=..., read_only=..., user_safe=...)`. The level decides which modes include the tool and sets its MCP annotations. Admin tools that only read pass `read_only=True`. `user_safe=True` adds the tool to user mode (see below).
+- `jellyfin_mcp/links.py` — user mode's personal links: `LinkStore` (`<data_dir>/links.json`), `LinkVerifier`, `/u/<secret>/mcp` path handling, log redaction
+- `jellyfin_mcp/connect.py` — the `/connect` page and its Quick Connect flow
+- `jellyfin_mcp/healthcheck.py` — the Docker `HEALTHCHECK` (follows `MCP_TLS_CERT`)
 - `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
 - `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
 
@@ -56,6 +59,16 @@ Seerr tools (`tools/seerr.py`) register only when `SEERR_*` is set. They use the
   - `radarr.register` / `sonarr.register` get `seerr_configured=True`, which registers `radarr_add_movie` / `sonarr_add_series` at `admin` level and adds `SEERR_ADD_NOTE` to their descriptions with `arr.with_note()`. The note goes after the summary line, so the `Args:` section still parses.
 
   `tests/test_seerr.py` covers the routing, the descriptions and the instructions.
+
+User mode (`JELLYFIN_MCP_MODE=user`) serves the server's Jellyfin users over HTTPS. Each person gets a personal link from `/connect` via Quick Connect, and every tool call runs with that person's own Jellyfin token. There is no API key, so Jellyfin enforces their library access and ownership.
+- **Opt in per tool.** Only tools marked `user_safe=True` exist in this mode. Mark a tool only if it touches nothing but the caller's own data, or data every user may see.
+- **Never pick the user.** The registrar removes the `caller_args` (default `user`) from the tool's schema and docstring. `jf.user_id()` returns the caller and refuses other names.
+- **Use the caller's token.** `JellyfinClient` sends the link's token on every request and has no default credentials in this mode. A 401 removes the link.
+- **No admin routes.** Admin-only routes such as `/Library/VirtualFolders` and `/System/Info` fail with a user token. Branch on `jf.user_mode` (see `library.library_folders`, `server_version`).
+- **Filter what Jellyfin shows admins.** Filter results Jellyfin would show an admin user for other people, such as sessions (`sessions.get_sessions`).
+- **Seerr as the caller.** Seerr calls use Seerr's API key, so scope them explicitly to the caller's Seerr user (`caller_seerr_id`).
+
+`tests/test_user_mode.py` covers config, links, `/connect`, tool scoping and an HTTP round trip.
 
 Session tools take a session ID or device name. Resolve it with `sessions.resolve_session`, which also refuses devices without remote control. Check `supported_commands(session)` before sending a general command such as volume or `DisplayMessage`.
 
@@ -153,11 +166,12 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_10_files.spec.md` — file tools on a test copy: inspect, rename, merge/split, trash and restore (needs media mounted)
 - `tests/test_11_radarr_sonarr.spec.md` — Radarr/Sonarr tools on test items, and the file tools deferring to them (needs both configured)
 - `tests/test_12_seerr.spec.md` — Seerr search, requests and approval on a test title, request status through to Jellyfin, issues
+- `tests/test_13_user_mode.spec.md` — user mode: Quick Connect sign-in, personal links, tools acting as a non-admin test user, revoking links
 
 ## Transports
 
-`JELLYFIN_MCP_MODE` (`read-only`, `standard`, `admin`) selects which tool levels are registered. `MCP_TRANSPORT` selects `stdio` (default) or `http`. The Docker image (`Dockerfile`, `compose.yaml`) runs `http` on port 8000 at `/mcp`. When `MCP_AUTH_TOKEN` is set, HTTP clients must send `Authorization: Bearer <token>`. `GET /health` is unauthenticated. See the README's "Running over the network" section.
+`JELLYFIN_MCP_MODE` (`read-only`, `standard`, `admin`, `user`) selects which tool levels are registered. `MCP_TRANSPORT` selects `stdio` (default) or `http`. The Docker image (`Dockerfile`, `compose.yaml`) runs `http` on port 8000 at `/mcp`. When `MCP_AUTH_TOKEN` is set, HTTP clients must send `Authorization: Bearer <token>`. `GET /health` is unauthenticated. `MCP_TLS_CERT` / `MCP_TLS_KEY` serve HTTPS directly. `compose.users.yaml` runs user mode behind Caddy. User mode requires `http`, an `https://` `MCP_PUBLIC_URL`, and no `MCP_AUTH_TOKEN`. See the README's "Running over the network" and "Sharing with your Jellyfin users" sections.
 
 ## Authentication
 
-This server uses API key authentication (not user tokens). The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists.
+This server uses API key authentication (not user tokens). The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists. User mode is the exception: it uses each caller's own Quick Connect token and has no API key.

@@ -6,3 +6,5 @@ __pycache__/
 CLAUDE.local.md
 upload-to-remote.sh
 .pytest_cache/
+# User-mode personal links (hold Jellyfin tokens)
+data/

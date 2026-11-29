@@ -6,17 +6,20 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 
-Mode = Literal["read-only", "standard", "admin"]
+Mode = Literal["read-only", "standard", "admin", "user"]
 Level = Literal["read", "write", "admin"]
 
-# Which tool levels each mode turns on.
+# Which tool levels each mode turns on. "user" mode also keeps only tools marked
+# user_safe, and runs each call as the Jellyfin user who owns the connection link.
 MODE_LEVELS: dict[str, frozenset[str]] = {
     "read-only": frozenset({"read"}),
     "standard": frozenset({"read", "write"}),
     "admin": frozenset({"read", "write", "admin"}),
+    "user": frozenset({"read", "write"}),
 }
 
 _TRUTHY_OFF = ("0", "false", "no", "off")
@@ -44,10 +47,21 @@ class Settings:
     radarr: ArrService | None = None
     sonarr: ArrService | None = None
     seerr: ArrService | None = None
+    # User mode: the public base URL people reach this server at (links are built from it),
+    # and where personal links are stored.
+    public_url: str = ""
+    data_dir: str = "data"
+    # Serve HTTPS directly with this certificate and key (PEM files); empty = plain HTTP.
+    tls_cert: str = ""
+    tls_key: str = ""
 
     @property
     def enabled_levels(self) -> frozenset[str]:
         return MODE_LEVELS[self.mode]
+
+    @property
+    def user_mode(self) -> bool:
+        return self.mode == "user"
 
 
 @dataclass(frozen=True)
@@ -113,25 +127,22 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
     url = env.get("JELLYFIN_URL", "").strip().rstrip("/")
     api_key = env.get("JELLYFIN_API_KEY", "").strip()
     username = env.get("JELLYFIN_USERNAME", "").strip()
-    missing = [
-        name
-        for name, value in (
-            ("JELLYFIN_URL", url),
-            ("JELLYFIN_API_KEY", api_key),
-            ("JELLYFIN_USERNAME", username),
-        )
-        if not value
-    ]
-    if missing:
-        raise ConfigError(f"Missing required environment variable(s): {', '.join(missing)}")
-    if not url.startswith(("http://", "https://")):
-        raise ConfigError(f"JELLYFIN_URL must start with http:// or https:// (got '{url}')")
 
     mode = env.get("JELLYFIN_MCP_MODE", "standard").strip().lower()
     if mode not in MODE_LEVELS:
         raise ConfigError(
             f"JELLYFIN_MCP_MODE must be one of {', '.join(MODE_LEVELS)} (got '{mode}')"
         )
+
+    # User mode acts with each person's own Jellyfin sign-in, so it needs no API key.
+    required = [("JELLYFIN_URL", url)]
+    if mode != "user":
+        required += [("JELLYFIN_API_KEY", api_key), ("JELLYFIN_USERNAME", username)]
+    missing = [name for name, value in required if not value]
+    if missing:
+        raise ConfigError(f"Missing required environment variable(s): {', '.join(missing)}")
+    if not url.startswith(("http://", "https://")):
+        raise ConfigError(f"JELLYFIN_URL must start with http:// or https:// (got '{url}')")
 
     transport = env.get("MCP_TRANSPORT", "stdio").strip().lower()
     if transport not in ("stdio", "http", "streamable-http", "sse"):
@@ -145,6 +156,18 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         raise ConfigError(f"MCP_PORT must be a number (got '{env.get('MCP_PORT')}')") from e
 
     path_map = parse_path_map(env.get("JELLYFIN_MCP_PATH_MAP", ""))
+
+    tls_cert = env.get("MCP_TLS_CERT", "").strip()
+    tls_key = env.get("MCP_TLS_KEY", "").strip()
+    if bool(tls_cert) != bool(tls_key):
+        raise ConfigError("Set both MCP_TLS_CERT and MCP_TLS_KEY to serve HTTPS, or neither.")
+    if tls_cert and transport == "stdio":
+        raise ConfigError("MCP_TLS_CERT/MCP_TLS_KEY need MCP_TRANSPORT=http.")
+
+    public_url = env.get("MCP_PUBLIC_URL", "").strip().rstrip("/")
+    auth_token = env.get("MCP_AUTH_TOKEN", "")
+    if mode == "user":
+        _check_user_mode(transport, public_url, auth_token)
 
     return Settings(
         path_map=path_map,
@@ -161,5 +184,32 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         host=env.get("MCP_HOST", "0.0.0.0"),
         port=port,
         path=env.get("MCP_PATH", "/mcp"),
-        auth_token=env.get("MCP_AUTH_TOKEN", ""),
+        auth_token=auth_token,
+        public_url=public_url,
+        data_dir=env.get("JELLYFIN_MCP_DATA_DIR", "data").strip() or "data",
+        tls_cert=tls_cert,
+        tls_key=tls_key,
     )
+
+
+def _check_user_mode(transport: str, public_url: str, auth_token: str) -> None:
+    """User mode serves many people over the network: HTTP only, a public URL, no shared token."""
+    if transport == "stdio":
+        raise ConfigError("JELLYFIN_MCP_MODE=user needs MCP_TRANSPORT=http.")
+    if auth_token:
+        raise ConfigError(
+            "MCP_AUTH_TOKEN doesn't apply in user mode: each person connects with their own "
+            "link from /connect. Unset it."
+        )
+    if not public_url:
+        raise ConfigError(
+            "JELLYFIN_MCP_MODE=user needs MCP_PUBLIC_URL, the https:// address people reach "
+            "this server at (e.g. https://mcp.example.com)."
+        )
+    parsed = urlparse(public_url)
+    local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and local):
+        raise ConfigError(
+            f"MCP_PUBLIC_URL must start with https:// (got '{public_url}'). Personal links "
+            "work like passwords, so they're only handed out over HTTPS."
+        )

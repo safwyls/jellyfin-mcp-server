@@ -13,7 +13,7 @@ from typing import Any, Literal
 from fastmcp.exceptions import ToolError
 
 from ..arr import ArrClient, summarize_queue_entry
-from ..client import JellyfinClient, tool_error
+from ..client import JellyfinClient, same_id, tool_error
 from ..registry import ToolRegistrar
 from ..summarize import split_csv
 
@@ -88,7 +88,34 @@ def register(
         listed = ", ".join(str(u.get("displayName") or u.get("username") or u.get("email")) for u in users[:10]) or "none"
         raise tool_error(f"No Seerr user '{name}'. Matching users: {listed}.")
 
-    @tool("read")
+    caller_ids: dict[str, int] = {}
+
+    async def caller_seerr_id() -> int:
+        """User mode: the Seerr user linked to the caller's Jellyfin account."""
+        link = jf.caller()
+        if link.user_id not in caller_ids:
+            match: dict | None = None
+            try:
+                match = await seerr.get(f"/api/v1/user/jellyfin/{link.user_id.replace('-', '')}")
+            except ToolError:
+                pass  # Older Seerr has no such route, or no such user; search by name instead.
+            if not match:
+                data = await seerr.get("/api/v1/user", params={"take": 100, "q": link.user_name}) or {}
+                match = next(
+                    (u for u in data.get("results", [])
+                     if same_id(u.get("jellyfinUserId"), link.user_id)
+                     or str(u.get("jellyfinUsername") or "").lower() == link.user_name.lower()),
+                    None,
+                )
+            if not match:
+                raise tool_error(
+                    f"{link.user_name} has no Seerr account yet. Sign in to Seerr once with your "
+                    "Jellyfin account, then try again."
+                )
+            caller_ids[link.user_id] = match["id"]
+        return caller_ids[link.user_id]
+
+    @tool("read", user_safe=True)
     async def seerr_search(query: str, limit: int = 10) -> list[dict]:
         """Search Seerr for movies and shows, with whether each is already available or requested.
 
@@ -118,7 +145,7 @@ def register(
                 break
         return out
 
-    @tool("read")
+    @tool("read", user_safe=True, caller_args=("requested_by",))
     async def seerr_list_requests(
         filter: Literal["all", "pending", "approved", "processing", "available", "unavailable", "failed", "completed"] = "pending",
         media_type: Literal["all", "movie", "tv"] = "all",
@@ -139,14 +166,16 @@ def register(
         """
         params: dict[str, Any] = {"take": limit, "skip": skip, "filter": filter, "sort": sort,
                                   "sortDirection": "desc", "mediaType": media_type}
-        if requested_by:
+        if jf.user_mode:
+            params["requestedBy"] = await caller_seerr_id()
+        elif requested_by:
             params["requestedBy"] = (await find_user(requested_by))["id"]
         data = await seerr.get("/api/v1/request", params=params) or {}
         cache: dict = {}
         requests = await asyncio.gather(*(summarize_request(r, cache) for r in data.get("results", [])))
         return {"total_count": (data.get("pageInfo") or {}).get("results", len(requests)), "requests": list(requests)}
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def seerr_request_status(request_id: int) -> dict:
         """Where a request is now: approval, Radarr/Sonarr download progress, and whether it's in Jellyfin.
 
@@ -156,6 +185,8 @@ def register(
             request_id: Seerr request ID (from seerr_list_requests).
         """
         r = await seerr.get(f"/api/v1/request/{request_id}")
+        if jf.user_mode and (r.get("requestedBy") or {}).get("id") != await caller_seerr_id():
+            raise tool_error(f"Request {request_id} isn't one of yours; see seerr_list_requests for yours.")
         out = await summarize_request(r, {})
         media = r.get("media") or {}
         kind, tmdb, tvdb = request_type(r), media.get("tmdbId"), media.get("tvdbId")
@@ -241,7 +272,7 @@ def register(
         issues = await asyncio.gather(*(summarize(i) for i in data.get("results", [])))
         return {"total_count": (data.get("pageInfo") or {}).get("results", len(issues)), "issues": list(issues)}
 
-    @tool("write")
+    @tool("write", user_safe=True)
     async def seerr_request(
         media_type: Literal["movie", "tv"],
         tmdb_id: int,
@@ -271,7 +302,10 @@ def register(
                     raise tool_error(f"seasons must be 'all' or numbers like '1,2' (got '{seasons}').") from e
                 if not body["seasons"]:
                     raise tool_error("seasons is empty; pass 'all' or season numbers.")
-        if user:
+        if jf.user_mode:
+            # Made in the caller's name, so Seerr applies their quotas and approval rules.
+            body["userId"] = await caller_seerr_id()
+        elif user:
             body["userId"] = (await find_user(user))["id"]
         created = await seerr.post("/api/v1/request", json=body)
         return await summarize_request(created or {}, {})

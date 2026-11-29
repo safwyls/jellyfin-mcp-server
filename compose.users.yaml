@@ -1,0 +1,48 @@
+# Jellyfin MCP for your Jellyfin users, over HTTPS.
+#
+# Each person opens https://<MCP_DOMAIN>/connect, signs in with Jellyfin Quick Connect,
+# and gets a personal link to add to their AI assistant. Tools then run as that person,
+# with their own library access. Runs alongside the admin container from compose.yaml.
+#
+#   MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
+#     docker compose -f compose.users.yaml up -d --build
+#
+# Caddy gets a Let's Encrypt certificate for MCP_DOMAIN automatically. For that, the
+# domain's DNS must point at this host and ports 80 and 443 must reach it from the internet.
+# Already running a reverse proxy (Nginx Proxy Manager, Traefik, ...)? Delete the caddy
+# service, publish port 8000 instead, and point the proxy at it (see README).
+
+services:
+  jellyfin-mcp-users:
+    build: .
+    image: ghcr.io/safwyls/jellyfin-mcp-server:latest
+    container_name: jellyfin-mcp-users
+    restart: unless-stopped
+    environment:
+      JELLYFIN_MCP_MODE: user
+      # Jellyfin as seen from this container. No API key: every call uses the caller's own sign-in.
+      JELLYFIN_URL: ${JELLYFIN_URL}
+      # The address people use; personal links are built from it.
+      MCP_PUBLIC_URL: https://${MCP_DOMAIN}
+      # Optional: let people request titles through Seerr in their own name.
+      # SEERR_URL: "http://192.168.0.3:5055"
+      # SEERR_API_KEY: "your-seerr-api-key"
+    volumes:
+      # Personal links. Keep this: without it everyone has to reconnect after an update.
+      - jellyfin-mcp-links:/data
+    # No published ports: Caddy is the only way in.
+
+  caddy:
+    image: caddy:2
+    container_name: jellyfin-mcp-caddy
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${MCP_DOMAIN} --to jellyfin-mcp-users:8000
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy-data:/data
+
+volumes:
+  jellyfin-mcp-links:
+  caddy-data:

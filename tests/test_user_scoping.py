@@ -44,3 +44,25 @@ async def test_item_listings_send_user_id(items_routes, mcp_client, tool, args):
 async def test_explicit_user_wins(items_routes, mcp_client):
     await call(mcp_client, "browse_library", user="bob")
     assert dict(items_routes.calls[-1].request.url.params)["userId"] == "u-bob"
+
+
+# User mode offers every listing tool except the library-wide metadata audit.
+USER_MODE_LISTINGS = [t for t in LISTING_TOOLS if t[0] != "find_metadata_problems"]
+
+
+@pytest.mark.parametrize(("tool", "args"), USER_MODE_LISTINGS, ids=[t for t, _ in USER_MODE_LISTINGS])
+async def test_item_listings_send_the_callers_id_in_user_mode(tmp_path, jf, items_routes, tool, args):
+    from jellyfin_mcp.links import LinkStore
+
+    from .test_user_mode import client_as, user_settings
+
+    jf.get("/System/Info/Public").respond(json={"Version": "10.10.3"})
+    jf.get("/UserViews").respond(json={"Items": [{"Id": "lib1", "Name": "Movies", "CollectionType": "movies"}]})
+    _, link = LinkStore(tmp_path).create("u-carol", "carol", "jf-token-carol", "dev-carol")
+    async with client_as(user_settings(tmp_path), link) as c:
+        await call(c, tool, **args)
+    assert items_routes.calls, f"{tool} made no /Items request"
+    for c in items_routes.calls:
+        params = dict(c.request.url.params)
+        assert params.get("userId") == "u-carol", f"{tool}: {c.request.url.path} sent no caller userId ({params})"
+        assert 'Token="jf-token-carol"' in c.request.headers["Authorization"]

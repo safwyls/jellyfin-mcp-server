@@ -11,7 +11,7 @@ from ..summarize import split_csv, summarize_item, summarize_items
 
 
 def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
-    @tool("read")
+    @tool("read", user_safe=True)
     async def list_playlists() -> list[dict]:
         """List all playlists on the server."""
         user_id = await jf.user_id()
@@ -27,7 +27,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         await asyncio.gather(*[fetch_count(pl) for pl in playlists])
         return playlists
 
-    @tool("write")
+    @tool("write", user_safe=True)
     async def create_playlist(
         name: str,
         item_ids: str | None = None,
@@ -50,7 +50,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         data = await jf.post("/Playlists", json=body)
         return {"id": data["Id"], "name": name}
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_playlist_items(
         playlist_id: str,
         limit: int = 50,
@@ -74,7 +74,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             items.append(s)
         return {"total_count": data.get("TotalRecordCount", 0), "items": items}
 
-    @tool("write", destructive=True)
+    @tool("write", destructive=True, user_safe=True)
     async def modify_playlist(
         playlist_id: str,
         add_item_ids: str | None = None,
@@ -99,7 +99,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             messages.append(f"Removed {len(remove)} item(s).")
         return " ".join(messages) or "No changes requested."
 
-    @tool("write", idempotent=True)
+    @tool("write", idempotent=True, user_safe=True)
     async def rename_playlist(playlist_id: str, name: str) -> str:
         """Rename a playlist. Needs Jellyfin 10.9 or newer.
 
@@ -116,7 +116,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         await jf.post(f"/Playlists/{playlist_id}", json={"Name": name.strip()})
         return f"Playlist {playlist_id} renamed to '{name.strip()}'."
 
-    @tool("write", idempotent=True)
+    @tool("write", idempotent=True, user_safe=True)
     async def move_playlist_item(playlist_id: str, playlist_item_id: str, new_index: int) -> str:
         """Move one entry to a new position in a playlist.
 
@@ -130,7 +130,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         await jf.post(f"/Playlists/{playlist_id}/Items/{playlist_item_id}/Move/{new_index}")
         return f"Moved entry {playlist_item_id} to position {new_index}."
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_instant_mix(item_id: str, limit: int = 50, user: str | None = None) -> dict:
         """Jellyfin's auto-generated mix of similar music for a song, album, artist, genre or playlist.
 
@@ -150,7 +150,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             "items": summarize_items(data.get("Items", [])),
         }
 
-    @tool("write", destructive=True, idempotent=True)
+    @tool("write", destructive=True, idempotent=True, user_safe=True)
     async def delete_playlist(playlist_id: str) -> str:
         """Permanently delete a playlist. Refuses if the ID isn't a playlist.
 

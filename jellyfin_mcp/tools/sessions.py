@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from ..client import JellyfinClient, tool_error
+from ..client import CLIENT_NAME, JellyfinClient, same_id, tool_error
 from ..registry import ToolRegistrar
 from ..summarize import TICKS_PER_SECOND, split_csv, summarize_item
 
@@ -88,12 +88,26 @@ def summarize_session(s: dict) -> dict:
     return out
 
 
+async def get_sessions(jf: JellyfinClient, active_within_minutes: int = _DEFAULT_ACTIVE_MINUTES) -> list[dict]:
+    """Active sessions, without this server's own connections.
+
+    In user mode, only the caller's own sessions: Jellyfin shows other people's sessions to
+    admins and to users allowed to control shared devices, so filter here as well.
+    """
+    sessions = await jf.get("/Sessions", params={"activeWithinSeconds": active_within_minutes * 60}) or []
+    sessions = [s for s in sessions if s.get("Client") != CLIENT_NAME]
+    if jf.user_mode:
+        user_id = await jf.user_id()
+        sessions = [s for s in sessions if same_id(s.get("UserId"), user_id)]
+    return sessions
+
+
 async def resolve_session(jf: JellyfinClient, session: str, need_remote_control: bool = True) -> dict:
     """Find a session by ID, exact device name, or a unique part of the device/client name."""
     wanted = session.strip()
     if not wanted:
         raise tool_error("session is empty; pass a session ID or device name from list_sessions.")
-    sessions = await jf.get("/Sessions", params={"activeWithinSeconds": _DEFAULT_ACTIVE_MINUTES * 60}) or []
+    sessions = await get_sessions(jf)
 
     match = next((s for s in sessions if s.get("Id") == wanted), None)
     if match is None:
@@ -121,7 +135,7 @@ async def resolve_session(jf: JellyfinClient, session: str, need_remote_control:
 
 
 def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
-    @tool("read")
+    @tool("read", user_safe=True)
     async def list_sessions(
         active_within_minutes: int = _DEFAULT_ACTIVE_MINUTES,
         controllable_only: bool = False,
@@ -134,12 +148,12 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             active_within_minutes: Only sessions active within this many minutes (default 16).
             controllable_only: Only sessions that accept remote control.
         """
-        sessions = await jf.get("/Sessions", params={"activeWithinSeconds": active_within_minutes * 60}) or []
+        sessions = await get_sessions(jf, active_within_minutes)
         if controllable_only:
             sessions = [s for s in sessions if s.get("SupportsRemoteControl")]
         return [summarize_session(s) for s in sessions]
 
-    @tool("write")
+    @tool("write", user_safe=True)
     async def play_on_device(
         session: str,
         item_ids: str,
@@ -167,7 +181,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         await jf.post(f"/Sessions/{target['Id']}/Playing", params=params)
         return f"{_PLAY_VERBS[mode]} {len(ids)} item(s) on {target.get('DeviceName')}."
 
-    @tool("write")
+    @tool("write", user_safe=True)
     async def control_session(
         session: str,
         action: Literal[
@@ -223,7 +237,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             await jf.post(f"/Sessions/{target['Id']}/Command/{command}")
         return f"Sent '{action}' to {device}."
 
-    @tool("write")
+    @tool("write", user_safe=True)
     async def send_message(
         session: str,
         text: str,

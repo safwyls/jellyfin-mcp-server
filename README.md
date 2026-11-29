@@ -159,11 +159,12 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 | `read-only` | Only tools that read. Nothing on the server or any device can change. | 25 |
 | `standard` *(default)* | Read tools, plus: scans and scheduled tasks; watch state and favorites; playlist and collection editing; metadata edits, refreshes and re-identification; artwork; subtitle downloads; and playback control on devices | 45 |
 | `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only) (server logs, plugins and updates, users and devices, server restart) and the [file tools](#file-management-admin-mode-only) (rename, merge, trash and restore) | 55 |
+| `user` | For sharing with your Jellyfin users over HTTPS. Each person connects with their own Quick Connect link, and tools act only on their account: search and browse, shows, their watch state and favorites, their playlists, and their own devices. No API key. See [Sharing with your Jellyfin users](#sharing-with-your-jellyfin-users-user-mode). | 28 |
 
 These counts are without Radarr and Sonarr. Each one adds tools once configured:
 - **Radarr:** 5 read tools, 3 more in `standard`, and 4 more in `admin`.
 - **Sonarr:** 6 read tools, 3 more in `standard`, and 4 more in `admin`.
-- **Seerr:** 4 read tools and 3 more in `standard`. With Radarr or Sonarr also configured, their add tools move from `standard` to `admin` (see [Seerr](#seerr-optional)).
+- **Seerr:** 4 read tools and 3 more in `standard`. With Radarr or Sonarr also configured, their add tools move from `standard` to `admin` (see [Seerr](#seerr-optional)). In `user` mode Seerr adds 4 tools: search, request, and the caller's own requests and their status. `user` mode has no Radarr or Sonarr tools.
 
 Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`, `rename_item_files` and `trash_duplicate`. With Radarr or Sonarr configured, `radarr_rename_movie`, `radarr_delete_movie`, `sonarr_rename_series`, `sonarr_delete_series` and the queue tools (`*_remove_from_queue`, `*_manual_import`) are destructive too. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
@@ -201,6 +202,9 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 | `JELLYFIN_MCP_MODE` | `standard` | `read-only`, `standard`, or `admin` (see [Access modes](#access-modes)) |
 | `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`, `http`, or `sse` |
 | `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | `0.0.0.0` / `8000` / `/mcp` | Listen address and endpoint path |
+| `MCP_TLS_CERT` / `MCP_TLS_KEY` | *(empty)* | PEM certificate and key files; set both to serve HTTPS directly (see [HTTPS](#https)) |
+| `MCP_PUBLIC_URL` | *(empty)* | `user` mode only: the `https://` address people reach the server at, e.g. `https://mcp.example.com` |
+| `JELLYFIN_MCP_DATA_DIR` | `data` (`/data` in Docker) | `user` mode only: where personal links are stored |
 | `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
 | `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Optional: enables the Radarr tools. Use the URL as reached from the container, including any URL base, e.g. `http://192.168.0.3:7878`. |
 | `SONARR_URL` / `SONARR_API_KEY` | *(empty)* | Optional: enables the Sonarr tools, e.g. `http://192.168.0.3:8989`. |
@@ -210,7 +214,15 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 
 `GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
 
-In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or an HTTPS reverse proxy. Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look.
+In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or [HTTPS](#https). Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look. To give other people access, don't share the token: run a second container in [`user` mode](#sharing-with-your-jellyfin-users-user-mode).
+
+### HTTPS
+
+There are two ways to serve HTTPS:
+- **Reverse proxy (recommended for the internet).** Caddy, Traefik or Nginx Proxy Manager in front of port 8000 terminates TLS and renews certificates. `compose.users.yaml` includes a Caddy service that gets a Let's Encrypt certificate automatically.
+- **Directly.** Mount a certificate and key into the container and set `MCP_TLS_CERT` and `MCP_TLS_KEY` to their paths. The server then speaks HTTPS on `MCP_PORT`, and the health check follows. You renew the certificate yourself and restart the container to load a new one.
+
+Either way, clients connect to `https://…/mcp`.
 
 ### Any Docker host
 
@@ -309,6 +321,44 @@ Add Seerr's address and API key, which is under Seerr's **Settings → General**
 ```
 
 On startup, the log shows `Connected to Seerr <version>`. Requests made with the API key count as made by Seerr's admin user, unless a tool is given `user`. With Radarr and Sonarr also configured, `seerr_request_status` can report download progress as well as approval and availability.
+
+## Sharing with your Jellyfin users (user mode)
+
+A container with `JELLYFIN_MCP_MODE=user` gives each of your Jellyfin users their own MCP connection, for whichever assistant they use (Claude, ChatGPT, Claude Code and others). Run it next to your own admin or standard container.
+
+**How people connect:**
+1. They open `https://<your domain>/connect` and press **Get a Quick Connect code**.
+2. They enter the code in any Jellyfin app they're signed into (profile or Settings → **Quick Connect**).
+3. The page shows their personal link, `https://<your domain>/u/<secret>/mcp`, with setup steps for common assistants. They add it as a custom connector with no OAuth. Clients that can send headers can use `https://<your domain>/mcp` with the secret as a bearer token instead.
+
+**What it can do:** each link carries that person's own Jellyfin sign-in, and the server holds no API key. Jellyfin applies their usual library access, parental controls and playlist ownership. There are 28 tools:
+- search, browse and item details
+- shows, seasons, episodes and next up
+- their watch state, favorites and likes
+- their playlists and instant mixes
+- playback control on their own devices
+
+With Seerr configured, they can also search, request titles in their own name, and follow their own requests. Seerr matches them by their Jellyfin account, so each person needs to have signed in to Seerr once. Nothing else is offered: no scans, metadata edits, collections, scheduled tasks, Radarr/Sonarr, admin or file tools. Tools never take a `user` argument here, and sessions from other people are filtered out.
+
+**Requirements:**
+- Quick Connect enabled in Jellyfin (**Dashboard → General → Quick Connect**).
+- A domain with HTTPS. The server refuses to start in `user` mode unless `MCP_PUBLIC_URL` starts with `https://`, because the links work like passwords.
+
+**Deploying with the included Caddy proxy:**
+
+```bash
+MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
+  docker compose -f compose.users.yaml up -d --build
+```
+
+The domain's DNS must point at the host, and ports 80 and 443 must reach it, so Caddy can get a certificate.
+
+**With your own reverse proxy:** remove the `caddy` service, publish the MCP container's port 8000, and proxy your domain to it. Streamable HTTP needs response buffering off, which Caddy and Traefik do by default; in Nginx Proxy Manager add `proxy_buffering off;`. On TrueNAS, install it as a second custom app with `JELLYFIN_MCP_MODE: user`, `JELLYFIN_URL`, `MCP_PUBLIC_URL` and a dataset mounted at `/data`.
+
+**Looking after links:**
+- **Storage.** Links are stored in `/data/links.json`. Keep that volume; without it everyone has to reconnect after an update. The file holds only a hash of each link's secret, so it can't be turned back into working links. It does hold each person's Jellyfin token, so keep it private.
+- **Turning a link off.** The person can paste the link into the form at the bottom of `/connect`. An admin can delete the "Jellyfin MCP link" device in Jellyfin's dashboard; the server then drops the link the next time it's used.
+- **Logs.** The server's own access log hides link secrets. If your reverse proxy writes access logs, turn them off or scrub `/u/` paths, because the secret is part of the URL.
 
 ## Connecting a client
 

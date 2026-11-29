@@ -12,7 +12,7 @@ _FIELDS = "Overview,DateCreated"
 
 
 def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_next_up(
         series_id: str | None = None,
         limit: int = 20,
@@ -38,7 +38,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             "items": summarize_items(data.get("Items", [])),
         }
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_upcoming_episodes(limit: int = 20, user: str | None = None) -> dict:
         """Episodes with a future air date for shows in the library, soonest first.
 
@@ -57,7 +57,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
             "items": summarize_items(data.get("Items", [])),
         }
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_seasons(series_id: str, user: str | None = None) -> list[dict]:
         """List the seasons of a series, with season IDs and unwatched-episode counts.
 
@@ -71,7 +71,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient) -> None:
         )
         return summarize_items(data.get("Items", []))
 
-    @tool("read")
+    @tool("read", user_safe=True)
     async def get_episodes(
         series_id: str,
         season_number: int | None = None,
