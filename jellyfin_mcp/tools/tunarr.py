@@ -414,8 +414,10 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
 
         out: dict[str, Any] = {"number": c.get("number"), "channel": c.get("name", "")}
         adds_ms = sum(p["duration"] for p in to_add)
-        if dry_run or not to_add:
-            out.update(dry_run=dry_run, would_add=len(to_add), would_add_hours=_hours(adds_ms))
+        if dry_run:
+            out.update(dry_run=True, would_add=len(to_add), would_add_hours=_hours(adds_ms))
+        elif not to_add:
+            out.update(added=0, total_items=current.get("totalPrograms", len(current.get("lineup") or [])))
         else:
             lineup = [{"type": "content", "id": p["uuid"], "duration": p["duration"]} for p in to_add]
             saved = await tunarr.post(f"/api/channels/{c['id']}/programming",

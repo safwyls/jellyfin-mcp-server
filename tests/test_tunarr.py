@@ -351,6 +351,15 @@ async def test_add_dry_run_and_duplicates(tunarr, mcp_tunarr):
     assert "already_on_channel" not in out
 
 
+async def test_add_with_nothing_new_posts_nothing(tunarr, mcp_tunarr):
+    tunarr.get("/Items/aaaa0001").respond(json=JF_EPISODES[0])
+    route = tunarr.post(f"{T}/channels/c1/programming")
+    out = await call(mcp_tunarr, "tunarr_add_to_channel", channel=1, jellyfin_item_ids="aaaa0001")
+    assert not route.called
+    assert out["added"] == 0 and out["total_items"] == 2 and out["already_on_channel"] == 1
+    assert "dry_run" not in out
+
+
 async def test_add_accepts_dashed_jellyfin_ids(tunarr, mcp_tunarr):
     tunarr.get("/Items/bbbb-0001").respond(json={"Id": "bbbb-0001", "Type": "Movie", "Name": "Alien"})
     out = await call(mcp_tunarr, "tunarr_add_to_channel", channel=1, jellyfin_item_ids="bbbb-0001", dry_run=True)
