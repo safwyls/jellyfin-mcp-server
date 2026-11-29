@@ -40,10 +40,37 @@ class Settings:
     auth_token: str = ""
     # (jellyfin_prefix, local_prefix) pairs for the file tools; empty = same paths.
     path_map: tuple[tuple[str, str], ...] = ()
+    # Optional Radarr / Sonarr connections; their tools exist only when configured.
+    radarr: ArrService | None = None
+    sonarr: ArrService | None = None
 
     @property
     def enabled_levels(self) -> frozenset[str]:
         return MODE_LEVELS[self.mode]
+
+
+@dataclass(frozen=True)
+class ArrService:
+    name: str  # "Radarr" / "Sonarr"
+    url: str
+    api_key: str
+    verify_ssl: bool = True
+
+
+def parse_arr_service(env: dict[str, str], name: str) -> ArrService | None:
+    """Read <NAME>_URL / <NAME>_API_KEY; both or neither must be set."""
+    prefix = name.upper()
+    url = env.get(f"{prefix}_URL", "").strip().rstrip("/")
+    key = env.get(f"{prefix}_API_KEY", "").strip()
+    if not url and not key:
+        return None
+    if not url or not key:
+        missing = f"{prefix}_URL" if not url else f"{prefix}_API_KEY"
+        raise ConfigError(f"{name} is half configured: set {missing} too, or unset both.")
+    if not url.startswith(("http://", "https://")):
+        raise ConfigError(f"{prefix}_URL must start with http:// or https:// (got '{url}')")
+    verify = env.get("ARR_VERIFY_SSL", "true").strip().lower() not in _TRUTHY_OFF
+    return ArrService(name=name, url=url, api_key=key, verify_ssl=verify)
 
 
 def load_dotenv_files() -> None:
@@ -118,6 +145,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
 
     return Settings(
         path_map=path_map,
+        radarr=parse_arr_service(env, "Radarr"),
+        sonarr=parse_arr_service(env, "Sonarr"),
         jellyfin_url=url,
         jellyfin_api_key=api_key,
         jellyfin_username=username,

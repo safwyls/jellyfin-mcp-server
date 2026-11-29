@@ -12,6 +12,7 @@ from fastmcp.server.auth import AccessToken, TokenVerifier
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from .arr import ArrClient, check_arr_connection
 from .client import JellyfinClient, check_connection
 from .config import ConfigError, Settings, load_dotenv_files, load_settings
 from .registry import ToolRegistrar
@@ -24,8 +25,10 @@ from .tools import (
     library,
     metadata,
     playlists,
+    radarr,
     sessions,
     shows,
+    sonarr,
     status,
     subtitles,
     tasks,
@@ -40,6 +43,8 @@ Use browse_library for filtered listings (genre, person, studio, year, watched, 
 search_media for keyword lookups, and the shows tools for seasons, episodes and next-up.
 Per-user tools default to the server's configured user; pass `user` to act for another one.
 To play or control something on a device, call list_sessions first and use its session ID or device name.
+If Radarr/Sonarr tools are present: they accept Jellyfin item IDs directly (jellyfin_item_id), and
+files they manage must be renamed or removed through radarr_*/sonarr_* tools, not the file tools.
 """
 
 
@@ -90,14 +95,25 @@ def create_server(
         tasks,
         status,
         admin,
-        files,
     ):
         module.register(tool, jf)
 
+    # Radarr / Sonarr tools exist only when configured; the file tools use them to avoid
+    # renaming or trashing files those apps track.
+    radarr_client = ArrClient(settings.radarr, transport=http_transport) if settings.radarr else None
+    sonarr_client = ArrClient(settings.sonarr, transport=http_transport) if settings.sonarr else None
+    if radarr_client:
+        radarr.register(tool, jf, radarr_client)
+    if sonarr_client:
+        sonarr.register(tool, jf, sonarr_client)
+    files.register(tool, jf, radarr=radarr_client, sonarr=sonarr_client)
+
+    services = [s.name for s in (settings.radarr, settings.sonarr) if s]
     log.info(
-        "Mode '%s': %d tools enabled%s",
+        "Mode '%s': %d tools enabled%s%s",
         settings.mode,
         len(tool.registered),
+        f" (with {', '.join(services)})" if services else "",
         f", {len(tool.skipped)} hidden ({', '.join(tool.skipped)})" if tool.skipped else "",
     )
     return mcp
@@ -125,6 +141,9 @@ def main() -> None:
             "MCP_AUTH_TOKEN is not set; the MCP endpoint is open to anyone who can reach it."
         )
     check_connection(settings)
+    for service in (settings.radarr, settings.sonarr):
+        if service:
+            check_arr_connection(service)
     if settings.mode == "admin":
         files.log_mount_status(settings)
     mcp.run(
