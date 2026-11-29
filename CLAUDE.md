@@ -69,6 +69,8 @@ Tunarr tools (`tools/tunarr.py`) register only when `TUNARR_URL` is set.
 - **Jellyfin IDs.** Tunarr's programs are its own UUIDs. `lookup_jellyfin_items` maps Jellyfin item IDs with `POST /api/programming/batch/lookup` (`jellyfin|<media source id>|<item id>`, IDs without dashes). Only items from libraries Tunarr syncs are found; report the rest, don't fail.
 - **Adding.** `tunarr_add_to_channel` expands series, seasons, collections, playlists and `genres` (Jellyfin's `Genres=a|b`) through `jf.items`, then posts `{"type": "manual", "lineup": [...], "append": true}`. It refuses channels with a slot `schedule`, since a manual save replaces the schedule's lineup.
 - **Editing.** `PUT /api/channels/{id}` takes the whole channel and replaces its fillers with the posted list, so `tunarr_update_channel` starts from `GET /api/channels/{id}` and leaves out `startTime` (omitted keeps it).
+- **Filler lists.** `POST`/`PUT /api/filler-lists` validate whole programs (`{"type": "content", "id", "duration", "program": <TerminalProgram>}`), though only `id` is stored: send the batch lookup's program as returned, never one with fields added. A list can't be empty. Only `GET /api/channels/{id}` returns a channel's `fillerCollections`, not the channel list. Attach with `POST /api/channels/bulk/fillers` (mode `add`); detach by PUT-ing the channel without it.
+- **Breaks.** On a manual lineup, filler plays only in `flex` items. Pre/post/mid-roll exists only in slot schedules, which these tools leave to Tunarr's UI. `pad_lineup` drops existing flex and adds a flex after each item so the next starts on a multiple of `minutes` from the channel's `startTime`, then the tool saves with `append: false`.
 - **Logos.** `icon_url` sets the channel icon's `path`. Tunarr serves its own uploads: `POST /api/upload/image` (multipart) returns a `fileUrl`. The MCP server can't read the user's files, so upload first and pass that URL.
 - **No user mode.** Tunarr has no per-user permissions, so nothing is `user_safe`.
 - **Never return media source tokens.** `GET /api/media-sources` includes each source's access token; `jellyfin_sources()` keeps only id, name and uri.
@@ -164,6 +166,11 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `tunarr_create_channel` / `tunarr_update_channel` | *(Tunarr)* Create an empty channel; change name, number, group, stealth, on-demand, transcode config, logo URL |
 | `tunarr_add_to_channel` | *(Tunarr)* Append Jellyfin items, shows, seasons, collections or playlists, or whole genres, to a channel; dry run optional |
 | `tunarr_delete_channel` | *(Tunarr, admin)* Delete a channel (refuses while watched unless forced); dry run by default |
+| `tunarr_pad_channel` | *(Tunarr)* Add breaks so programs start on the clock (flex time that plays filler); dry run by default |
+| `tunarr_list_filler_lists` | *(Tunarr)* Filler lists and the channels using each, or one list's items |
+| `tunarr_create_filler_list` / `tunarr_update_filler_list` | *(Tunarr)* Create a filler list from Jellyfin items, libraries or genres; rename, add or remove items |
+| `tunarr_set_channel_filler` | *(Tunarr)* Attach a filler list to channels (or `all`) with weight and cooldown, or detach it |
+| `tunarr_delete_filler_list` | *(Tunarr, admin)* Delete a filler list; dry run by default, lists the channels using it |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -187,7 +194,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_11_radarr_sonarr.spec.md` — Radarr/Sonarr tools on test items, and the file tools deferring to them (needs both configured)
 - `tests/test_12_seerr.spec.md` — Seerr search, requests and approval on a test title, request status through to Jellyfin, issues
 - `tests/test_13_user_mode.spec.md` — user mode: Quick Connect sign-in, personal links, tools acting as a non-admin test user, revoking links
-- `tests/test_14_tunarr.spec.md` — Tunarr: channels and guide, a test channel created, filled from Jellyfin, edited and deleted (needs Tunarr configured)
+- `tests/test_14_tunarr.spec.md` — Tunarr: channels and guide, a test channel created, filled from Jellyfin, padded, given a filler list, edited and deleted (needs Tunarr configured)
 
 ## Transports
 

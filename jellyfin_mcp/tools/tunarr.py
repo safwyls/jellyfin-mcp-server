@@ -1,5 +1,6 @@
 """Tunarr tools: live-TV channels built from Jellyfin media. What's on, each channel's
-programming, and creating, editing, filling and deleting channels.
+programming, creating, editing, filling and deleting channels, and filler lists (commercials,
+bumpers) played in breaks.
 
 Registered only when TUNARR_URL is set. Tunarr refers to Jellyfin media by Jellyfin item ID,
 so the tools take Jellyfin IDs (from search_media, browse_library...) and look up Tunarr's
@@ -13,11 +14,12 @@ permission. Every call also uses the server's one Tunarr sign-in.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import random
 import uuid
 from collections import Counter
-from typing import Any
+from typing import Any, Literal
 
 from ..client import JellyfinClient, tool_error
 from ..paging import ScanStats, iter_items
@@ -73,6 +75,56 @@ def shuffle_keeping_episode_order(programs: list[dict], groups: list[str],
         if not queues[key]:
             keys.remove(key)
     return out
+
+
+def refuse_slot_schedule(channel: dict, programming: dict, doing: str) -> None:
+    """Manual lineup edits replace what a time/random slot schedule generates, so refuse them."""
+    if schedule := programming.get("schedule"):
+        raise tool_error(
+            f"Channel {channel.get('number')} ({channel.get('name')}) is programmed by a "
+            f"{schedule.get('type', 'slot')} slot schedule, which Tunarr regenerates. {doing} would replace that "
+            "with a fixed lineup, so change its slots in Tunarr's web UI instead."
+        )
+
+
+def report_missing(out: dict, missing: list[dict], notes: list[str]) -> dict:
+    """Add the Jellyfin items Tunarr hasn't imported, and any notes, to a tool result."""
+    if missing:
+        out["not_in_tunarr"] = missing[:20]
+        out["not_in_tunarr_count"] = len(missing)
+        notes.append("Tunarr hasn't imported the items in not_in_tunarr. Check that their library is enabled "
+                     "for this Jellyfin server under Settings → Media Sources in Tunarr, and scanned.")
+    if notes:
+        out["notes"] = notes
+    return out
+
+
+def pad_lineup(lineup: list[dict], start_ms: float, minutes: int,
+               min_break_ms: float) -> tuple[list[dict], dict]:
+    """The lineup with a flex break after each item, so the next one starts on the clock.
+
+    Existing flex items are dropped first, so padding twice gives the same lineup. Items run from
+    ``start_ms`` (the channel's start time), and breaks shorter than ``min_break_ms`` are left out.
+    """
+    step = minutes * 60_000
+    kept = [i for i in lineup if i.get("type") != "flex"]
+    out: list[dict] = []
+    t = start_ms
+    breaks = 0
+    added = 0.0
+    for item in kept:
+        out.append(item)
+        t += item.get("duration") or 0
+        gap = round(-t % step)
+        if gap >= min_break_ms:
+            out.append({"type": "flex", "duration": gap})
+            t += gap
+            breaks += 1
+            added += gap
+    return out, {"breaks": breaks, "break_hours": _hours(added),
+                 "removed_flex": len(lineup) - len(kept),
+                 "average_break_min": round(added / breaks / 60_000, 1) if breaks else 0,
+                 "cycle_hours": _hours(t - start_ms)}
 
 
 def _icon(current: dict, url: str) -> dict:
@@ -252,6 +304,20 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
                 seen.add(plain_id(i.get("Id")))
                 unique.append(i)
         return unique, notes
+
+    def check_types(media_types: str) -> list[str]:
+        types = split_csv(media_types)
+        if bad := [t for t in types if t not in _GENRE_TYPE_CHOICES]:
+            raise tool_error(f"Unknown media type(s) {', '.join(bad)}. Use {', '.join(sorted(_GENRE_TYPE_CHOICES))}.")
+        return types
+
+    async def resolve_jellyfin(jellyfin_item_ids: str, genres: str | None,
+                               media_types: str) -> tuple[list[dict], dict[str, dict], list[str]]:
+        """Jellyfin items (expanded to playable ones), their Tunarr programs by Jellyfin ID, and notes."""
+        types = check_types(media_types)
+        items, notes = await expand_jellyfin(split_csv(jellyfin_item_ids), split_csv(genres), types)
+        found = await tunarr.lookup_jellyfin_items([i["Id"] for i in items]) if items else {}
+        return items, found, notes
 
     @tool("read")
     async def tunarr_list_channels() -> list[dict]:
@@ -445,24 +511,14 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             skip_existing: Leave out items already on the channel (default True).
             dry_run: Only report what would be added.
         """
-        ids = split_csv(jellyfin_item_ids)
-        genre_list = split_csv(genres)
-        types = split_csv(media_types)
-        if not ids and not genre_list:
+        check_types(media_types)
+        if not split_csv(jellyfin_item_ids) and not split_csv(genres):
             raise tool_error("Pass Jellyfin item IDs, genres, or both.")
-        if bad := [t for t in types if t not in _GENRE_TYPE_CHOICES]:
-            raise tool_error(f"Unknown media type(s) {', '.join(bad)}. Use {', '.join(sorted(_GENRE_TYPE_CHOICES))}.")
         c = await tunarr.find_channel(channel)
         current = await tunarr.get(f"/api/channels/{c['id']}/programming") or {}
-        if schedule := current.get("schedule"):
-            raise tool_error(
-                f"Channel {c.get('number')} ({c.get('name')}) is programmed by a {schedule.get('type', 'slot')} slot "
-                "schedule, which Tunarr regenerates. Adding items by hand would replace that with a fixed lineup, "
-                "so change its slots in Tunarr's web UI instead."
-            )
+        refuse_slot_schedule(c, current, "Adding items by hand")
 
-        items, notes = await expand_jellyfin(ids, genre_list, types)
-        found = await tunarr.lookup_jellyfin_items([i["Id"] for i in items])
+        items, found, notes = await resolve_jellyfin(jellyfin_item_ids, genres, media_types)
         existing = {i.get("id") for i in current.get("lineup") or [] if i.get("type") == "content"}
 
         to_add: list[dict] = []
@@ -500,14 +556,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             out["sample"] = [program_title(p) for p in to_add[:15]]
         if already:
             out["already_on_channel"] = already
-        if missing:
-            out["not_in_tunarr"] = missing[:20]
-            out["not_in_tunarr_count"] = len(missing)
-            notes.append("Tunarr hasn't imported the items in not_in_tunarr. Check that their library is enabled "
-                         "for this Jellyfin server under Settings → Media Sources in Tunarr, and scanned.")
-        if notes:
-            out["notes"] = notes
-        return out
+        return report_missing(out, missing, notes)
 
     @tool("admin", destructive=True, idempotent=True)
     async def tunarr_delete_channel(channel: str | int, dry_run: bool = True, force: bool = False) -> dict:
@@ -530,3 +579,284 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
                              f"({c.get('name')}). Pass force=True to delete it anyway.")
         await tunarr.delete(f"/api/channels/{c['id']}")
         return {"deleted": summary}
+
+    # -- filler lists ----------------------------------------------------------------
+    # Filler (commercials, bumpers, station IDs...) plays in a channel's flex time. Channels list
+    # their filler lists in fillerCollections, which only GET /api/channels/{id} returns.
+
+    async def find_filler_list(wanted: str) -> dict:
+        lists = await tunarr.get("/api/filler-lists") or []
+        needle = str(wanted).strip().lower()
+        match = (next((f for f in lists if str(f.get("id", "")).lower() == needle), None)
+                 or next((f for f in lists if str(f.get("name", "")).strip().lower() == needle), None))
+        if match is None:
+            names = ", ".join(f.get("name", "") for f in lists) or "none"
+            raise tool_error(f"No Tunarr filler list '{wanted}'. Filler lists: {names}.")
+        return match
+
+    async def full_channels(channels: list[dict]) -> list[dict]:
+        """Each channel's full settings, which include its filler lists."""
+        fulls = await asyncio.gather(*(tunarr.get(f"/api/channels/{c['id']}") for c in channels))
+        return [{**c, **(f or {})} for c, f in zip(channels, fulls, strict=True)]
+
+    def filler_programs(items: list[dict], found: dict[str, dict], notes: list[str]) -> tuple[list[dict], list[dict]]:
+        """Filler list entries for resolved Jellyfin items (Tunarr wants the whole program), and
+        the items Tunarr doesn't know."""
+        programs: list[dict] = []
+        missing: list[dict] = []
+        seen: set[str] = set()
+        for item in items:
+            program = found.get(plain_id(item.get("Id")))
+            if program is None:
+                missing.append({"jellyfin_item_id": item.get("Id"), "name": item.get("Name", "")})
+            elif (program.get("duration") or 0) <= 0:
+                notes.append(f"Skipped {program_title(program)}: Tunarr has no duration for it.")
+            elif program["uuid"] not in seen:
+                seen.add(program["uuid"])
+                programs.append({"type": "content", "id": program["uuid"], "duration": program["duration"],
+                                 "program": program})
+        return programs, missing
+
+    def filler_summary(entries: list[dict]) -> dict:
+        programs = [e.get("program") or {} for e in entries]
+        out: dict[str, Any] = {"items": len(entries), "hours": _hours(sum(e.get("duration") or 0 for e in entries))}
+        if entries:
+            out["by_type"] = dict(Counter(p.get("type") or "other" for p in programs))
+            out["sample"] = [program_title(p) for p in programs[:15]]
+        return out
+
+    @tool("read")
+    async def tunarr_list_filler_lists(filler_list: str | None = None, limit: int = 50) -> dict:
+        """Tunarr filler lists (commercials, bumpers, station IDs...) and the channels using each,
+        or one list's items.
+
+        Args:
+            filler_list: A filler list's name or ID, to list its items.
+            limit: With filler_list, max items to list (default 50).
+        """
+        if filler_list:
+            f = await find_filler_list(filler_list)
+            entries = await tunarr.get(f"/api/filler-lists/{f['id']}/programs") or []
+            items = [{**summarize_program(e.get("program") or {}), "duration_min": _minutes(e.get("duration"))}
+                     for e in entries[:max(1, limit)]]
+            return {"id": f["id"], "name": f.get("name", ""), "total_items": len(entries),
+                    "hours": _hours(sum(e.get("duration") or 0 for e in entries)), "items": items}
+        lists = await tunarr.get("/api/filler-lists") or []
+        channels = await full_channels(await tunarr.channels())
+        out = []
+        for f in lists:
+            using = [{"number": c.get("number"), "channel": c.get("name", ""), "weight": fc.get("weight"),
+                      "cooldown_minutes": round((fc.get("cooldownSeconds") or 0) / 60, 1)}
+                     for c in sorted(channels, key=lambda c: c.get("number") or 0)
+                     for fc in c.get("fillerCollections") or [] if fc.get("id") == f.get("id")]
+            out.append({"id": f.get("id"), "name": f.get("name", ""), "items": f.get("contentCount"),
+                        "channels": using})
+        return {"filler_lists": out}
+
+    @tool("write")
+    async def tunarr_create_filler_list(
+        name: str,
+        jellyfin_item_ids: str = "",
+        genres: str | None = None,
+        media_types: str = "Movie,Series",
+        dry_run: bool = False,
+    ) -> dict:
+        """Create a Tunarr filler list (commercials, bumpers, trailers...) from Jellyfin items.
+        Attach it to channels with tunarr_set_channel_filler.
+
+        A whole Jellyfin library or folder can be passed by ID (from list_libraries), for example
+        a library of commercial clips. Tunarr must sync that library too.
+
+        Args:
+            name: Filler list name.
+            jellyfin_item_ids: Comma-separated Jellyfin IDs: clips, or libraries, folders, collections,
+                playlists or shows to take every video from.
+            genres: Comma-separated Jellyfin genre names, matching any.
+            media_types: With genres, which types to take (default Movie,Series).
+            dry_run: Only report what would go in the list.
+        """
+        if not name.strip():
+            raise tool_error("A filler list needs a name.")
+        if not split_csv(jellyfin_item_ids) and not split_csv(genres):
+            raise tool_error("Pass Jellyfin item IDs, genres, or both.")
+        lists = await tunarr.get("/api/filler-lists") or []
+        if any(str(f.get("name", "")).strip().lower() == name.strip().lower() for f in lists):
+            raise tool_error(f"A filler list named '{name.strip()}' exists. Change it with tunarr_update_filler_list.")
+        items, found, notes = await resolve_jellyfin(jellyfin_item_ids, genres, media_types)
+        programs, missing = filler_programs(items, found, notes)
+        out: dict[str, Any] = {"name": name.strip(), **filler_summary(programs)}
+        if dry_run:
+            return report_missing({"dry_run": True, **out}, missing, notes)
+        if not programs:
+            report_missing(out, missing, notes)
+            raise tool_error(f"Nothing to put in the list: none of those items are in Tunarr. {out.get('notes', '')}")
+        created = await tunarr.post("/api/filler-lists", json={"name": name.strip(), "programs": programs}) or {}
+        return report_missing({"id": created.get("id"), **out}, missing, notes)
+
+    @tool("write")
+    async def tunarr_update_filler_list(
+        filler_list: str,
+        name: str | None = None,
+        add_jellyfin_item_ids: str = "",
+        add_genres: str | None = None,
+        media_types: str = "Movie,Series",
+        remove_jellyfin_item_ids: str = "",
+        dry_run: bool = False,
+    ) -> dict:
+        """Rename a Tunarr filler list, or add or remove its items.
+
+        Args:
+            filler_list: Filler list name or ID.
+            name: New name.
+            add_jellyfin_item_ids: Jellyfin IDs to add (clips, or libraries, folders, shows...).
+            add_genres: Comma-separated Jellyfin genre names to add, matching any.
+            media_types: With add_genres, which types to take (default Movie,Series).
+            remove_jellyfin_item_ids: Jellyfin IDs to remove (a show or folder removes everything in it).
+            dry_run: Only report the changes.
+        """
+        f = await find_filler_list(filler_list)
+        current = await tunarr.get(f"/api/filler-lists/{f['id']}/programs") or []
+        notes: list[str] = []
+        body: dict[str, Any] = {}
+        out: dict[str, Any] = {"id": f["id"], "name": f.get("name", "")}
+        if name is not None and name.strip() and name.strip() != f.get("name"):
+            body["name"] = out["renamed_to"] = name.strip()
+
+        missing: list[dict] = []
+        added: list[dict] = []
+        if split_csv(add_jellyfin_item_ids) or split_csv(add_genres):
+            items, found, more = await resolve_jellyfin(add_jellyfin_item_ids, add_genres, media_types)
+            notes += more
+            candidates, missing = filler_programs(items, found, notes)
+            have = {e.get("id") for e in current}
+            added = [c for c in candidates if c["id"] not in have]
+            if len(candidates) > len(added):
+                out["already_in_list"] = len(candidates) - len(added)
+        removed: list[dict] = []
+        if split_csv(remove_jellyfin_item_ids):
+            items, more = await expand_jellyfin(split_csv(remove_jellyfin_item_ids))
+            notes += more
+            gone = {plain_id(i.get("Id")) for i in items}
+            removed = [e for e in current if plain_id((e.get("program") or {}).get("externalId")) in gone]
+        if added or removed:
+            kept = [e for e in current if e not in removed]
+            body["programs"] = kept + added
+            if not body["programs"]:
+                raise tool_error("That would leave the list empty, which Tunarr refuses. Delete it with "
+                                 "tunarr_delete_filler_list instead.")
+        if not body:
+            report_missing(out, missing, notes)
+            raise tool_error(f"Nothing to change in '{f.get('name')}'. {out.get('notes', '')}".strip())
+        out.update(added=len(added), removed=len(removed),
+                   total_items=len(body.get("programs", current)))
+        if added:
+            out["added_sample"] = [program_title(a["program"]) for a in added[:15]]
+        if removed:
+            out["removed_sample"] = [program_title(r.get("program") or {}) for r in removed[:15]]
+        if dry_run:
+            return report_missing({"dry_run": True, **out}, missing, notes)
+        await tunarr.put(f"/api/filler-lists/{f['id']}", json=body)
+        return report_missing(out, missing, notes)
+
+    @tool("admin", destructive=True, idempotent=True)
+    async def tunarr_delete_filler_list(filler_list: str, dry_run: bool = True) -> dict:
+        """Delete a Tunarr filler list; channels using it stop playing it. Media is untouched.
+
+        Dry run by default.
+
+        Args:
+            filler_list: Filler list name or ID.
+            dry_run: Only show what would be deleted and which channels use it (default True).
+        """
+        f = await find_filler_list(filler_list)
+        channels = await full_channels(await tunarr.channels())
+        using = sorted(c.get("number") for c in channels
+                       if any(fc.get("id") == f["id"] for fc in c.get("fillerCollections") or []))
+        summary = {"id": f["id"], "name": f.get("name", ""), "items": f.get("contentCount"), "used_by_channels": using}
+        if dry_run:
+            return {"dry_run": True, "would_delete": summary}
+        await tunarr.delete(f"/api/filler-lists/{f['id']}")
+        return {"deleted": summary}
+
+    @tool("write", idempotent=True)
+    async def tunarr_set_channel_filler(
+        channels: str,
+        filler_list: str,
+        remove: bool = False,
+        weight: int = 1,
+        cooldown_minutes: float = 0,
+    ) -> dict:
+        """Attach a filler list to channels (or detach it). Filler plays in a channel's flex breaks:
+        give manual channels breaks with tunarr_pad_channel.
+
+        Args:
+            channels: Comma-separated channel numbers, names or IDs, or "all".
+            filler_list: Filler list name or ID.
+            remove: Detach the list instead of attaching it.
+            weight: How often this list is picked against the channel's other lists (default 1).
+            cooldown_minutes: Minimum time before this list plays again on a channel (default 0).
+        """
+        f = await find_filler_list(filler_list)
+        targets = await tunarr.find_channels(channels)
+        names = [f"{c.get('number')} {c.get('name')}" for c in targets]
+        if not remove:
+            if weight < 1 or cooldown_minutes < 0:
+                raise tool_error("weight must be at least 1 and cooldown_minutes can't be negative.")
+            result = await tunarr.post("/api/channels/bulk/fillers", json={
+                "channelIds": [c["id"] for c in targets],
+                "fillers": [{"fillerShowId": f["id"], "weight": weight,
+                             "cooldownSeconds": int(cooldown_minutes * 60)}],
+                "mode": "add",
+            }) or {}
+            return {"filler_list": f.get("name", ""), "attached_to": names, "weight": weight,
+                    "cooldown_minutes": cooldown_minutes, "added": result.get("added"),
+                    "updated": result.get("updated"),
+                    "note": "Filler plays only in flex time. Channels without breaks show none of it: "
+                            "add breaks with tunarr_pad_channel."}
+        detached = []
+        for c in await full_channels(targets):
+            lists = c.get("fillerCollections") or []
+            if not any(fc.get("id") == f["id"] for fc in lists):
+                continue
+            body = {k: v for k, v in c.items() if k not in _NOT_SAVEABLE}
+            body["fillerCollections"] = [fc for fc in lists if fc.get("id") != f["id"]]
+            await tunarr.put(f"/api/channels/{c['id']}", json=body)
+            detached.append(f"{c.get('number')} {c.get('name')}")
+        return {"filler_list": f.get("name", ""), "detached_from": detached}
+
+    @tool("write", destructive=True, idempotent=True)
+    async def tunarr_pad_channel(
+        channel: str | int,
+        minutes: Literal[5, 10, 15, 30, 60] = 30,
+        min_break_seconds: int = 30,
+        dry_run: bool = True,
+    ) -> dict:
+        """Add a break after each program so the next starts on the clock (:00/:30 for 30), like
+        Tunarr's Pad Times. Breaks are flex time, which plays the channel's filler lists
+        (commercials) or else its offline screen. Replaces the channel's existing flex items.
+
+        Dry run by default.
+
+        Args:
+            channel: Channel number, name or ID.
+            minutes: Start programs on multiples of this many minutes past the hour (default 30).
+            min_break_seconds: Leave out breaks shorter than this (default 30).
+            dry_run: Only report the breaks (default True).
+        """
+        c = await tunarr.find_channel(channel)
+        current = await tunarr.get(f"/api/channels/{c['id']}/programming") or {}
+        refuse_slot_schedule(c, current, "Padding it")
+        lineup = current.get("lineup") or []
+        if not lineup:
+            raise tool_error(f"Channel {c.get('number')} ({c.get('name')}) has no programming to pad.")
+        padded, stats = pad_lineup(lineup, c.get("startTime") or 0, minutes, max(0, min_break_seconds) * 1000)
+        out: dict[str, Any] = {"number": c.get("number"), "channel": c.get("name", ""), "minutes": minutes, **stats}
+        full = await tunarr.get(f"/api/channels/{c['id']}") or {}
+        if not full.get("fillerCollections"):
+            out["note"] = ("This channel has no filler lists, so breaks show its offline screen. "
+                           "Attach one with tunarr_set_channel_filler.")
+        if dry_run:
+            return {"dry_run": True, **out}
+        saved = await tunarr.post(f"/api/channels/{c['id']}/programming",
+                                  json={"type": "manual", "lineup": padded, "append": False}) or {}
+        return {**out, "total_items": saved.get("totalPrograms", len(padded))}

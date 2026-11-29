@@ -12,7 +12,7 @@ from fastmcp import Client
 
 from jellyfin_mcp.config import ConfigError, load_settings
 from jellyfin_mcp.server import create_server
-from jellyfin_mcp.tools.tunarr import shuffle_keeping_episode_order
+from jellyfin_mcp.tools.tunarr import pad_lineup, shuffle_keeping_episode_order
 
 from .conftest import call, call_error, make_settings, params_of
 
@@ -48,6 +48,8 @@ EP2 = episode("p-ep2", "aaaa0002", 2, "Second")
 MOVIE = {"uuid": "p-mov", "type": "movie", "title": "Alien", "year": 1979, "sourceType": "jellyfin",
          "externalId": "bbbb0001", "mediaSourceId": "ms-1", "libraryId": "lib-2", "duration": 117 * MIN}
 KNOWN = {p["externalId"]: p for p in (EP1, EP2, MOVIE)}  # Tunarr hasn't imported aaaa0003
+# Cartoons (c1) uses this list, as CARTOONS_FULL's fillerCollections says.
+FILLER = {"id": "f1", "name": "80s Ads", "contentCount": 1}
 
 JF_ITEMS = {
     "ssss0001": {"Id": "ssss0001", "Type": "Series", "Name": "Show"},
@@ -94,6 +96,10 @@ def jellyfin_items(request):
 def tunarr(jf):
     jf.get(f"{T}/channels").respond(json=[MOVIES, CARTOONS])
     jf.get(f"{T}/channels/c1").respond(json=CARTOONS_FULL)
+    jf.get(f"{T}/channels/c5").respond(json={**MOVIES, "fillerCollections": []})
+    jf.get(f"{T}/filler-lists").respond(json=[FILLER])
+    jf.get(f"{T}/filler-lists/f1/programs").respond(json=[
+        {"type": "content", "id": "p-mov", "duration": MOVIE["duration"], "program": MOVIE}])
     jf.get(f"{T}/transcode_configs").respond(json=[
         {"id": "tc-other", "name": "Low", "isDefault": False}, {"id": "tc-default", "name": "Default", "isDefault": True}])
     jf.get(f"{T}/media-sources").respond(json=[
@@ -148,10 +154,14 @@ def test_tunarr_config():
         load_settings({**base, "TUNARR_URL": "tunarr:8000"})
 
 
+READ_TOOLS = {"tunarr_list_channels", "tunarr_guide", "tunarr_channel_programming", "tunarr_list_filler_lists"}
+WRITE_TOOLS = {"tunarr_create_channel", "tunarr_update_channel", "tunarr_add_to_channel", "tunarr_pad_channel",
+               "tunarr_create_filler_list", "tunarr_update_filler_list", "tunarr_set_channel_filler"}
+
+
 @pytest.mark.parametrize(("mode", "expected"), [
-    ("read-only", {"tunarr_list_channels", "tunarr_guide", "tunarr_channel_programming"}),
-    ("standard", {"tunarr_list_channels", "tunarr_guide", "tunarr_channel_programming",
-                  "tunarr_create_channel", "tunarr_update_channel", "tunarr_add_to_channel"}),
+    ("read-only", READ_TOOLS),
+    ("standard", READ_TOOLS | WRITE_TOOLS),
 ])
 async def test_tunarr_tools_per_mode(mode, expected):
     async with Client(create_server(make_settings(JELLYFIN_MCP_MODE=mode))) as plain:
@@ -163,9 +173,11 @@ async def test_tunarr_tools_per_mode(mode, expected):
 async def test_tunarr_admin_tools_and_hints():
     async with await client_for("admin") as c:
         tools = {t.name: t for t in await c.list_tools() if t.name.startswith("tunarr_")}
-    assert len(tools) == 7
-    delete = tools["tunarr_delete_channel"].annotations
-    assert delete.destructive_hint is True and delete.read_only_hint is False
+    assert set(tools) == READ_TOOLS | WRITE_TOOLS | {"tunarr_delete_channel", "tunarr_delete_filler_list"}
+    for name in ("tunarr_delete_channel", "tunarr_delete_filler_list", "tunarr_pad_channel"):
+        assert tools[name].annotations.destructive_hint is True, name
+        assert tools[name].annotations.read_only_hint is False, name
+    assert tools["tunarr_set_channel_filler"].annotations.destructive_hint is False
     assert tools["tunarr_guide"].annotations.read_only_hint is True
     add = tools["tunarr_add_to_channel"].annotations
     assert add.destructive_hint is False and add.idempotent_hint is False
@@ -483,3 +495,146 @@ async def test_delete_refuses_while_watched_unless_forced(tunarr, mcp_tunarr_adm
 async def test_media_source_tokens_never_reach_the_model(tunarr, mcp_tunarr):
     out = await call(mcp_tunarr, "tunarr_add_to_channel", channel=1, jellyfin_item_ids="bbbb0001", dry_run=True)
     assert "SECRET" not in json.dumps(out)
+
+
+# -- breaks (padding) -------------------------------------------------------------
+
+
+HALF_HOUR = 30 * MIN
+
+
+def content(uuid, minutes):
+    return {"type": "content", "id": uuid, "duration": minutes * MIN}
+
+
+def test_pad_lineup_starts_programs_on_the_clock():
+    start = 1000 * HALF_HOUR + 12 * MIN  # 12 minutes past a half hour
+    lineup = [content("a", 22), content("b", 117), {"type": "flex", "duration": 5 * MIN}, content("c", 20)]
+    padded, stats = pad_lineup(lineup, start, 30, 30_000)
+    assert [(i["type"], i.get("id"), i["duration"] // MIN) for i in padded] == [
+        ("content", "a", 22), ("flex", None, 26), ("content", "b", 117), ("flex", None, 3),
+        ("content", "c", 20), ("flex", None, 10)]
+    assert stats["breaks"] == 3 and stats["removed_flex"] == 1 and stats["average_break_min"] == 13.0
+    assert stats["cycle_hours"] == 3.3
+    # Padding again changes nothing.
+    assert pad_lineup(padded, start, 30, 30_000)[0] == padded
+
+
+def test_pad_lineup_leaves_out_short_breaks():
+    start = 1000 * HALF_HOUR + 12 * MIN
+    padded, stats = pad_lineup([content("a", 22), content("b", 117), content("c", 20)], start, 30, 5 * MIN)
+    # The 3-minute break after b is too short; c starts 3 minutes late, then the clock is caught up.
+    assert [i["duration"] // MIN for i in padded] == [22, 26, 117, 20, 13]
+    assert stats["breaks"] == 2
+
+
+async def test_pad_channel(tunarr, mcp_tunarr):
+    route = tunarr.post(f"{T}/channels/c1/programming").respond(json={"totalPrograms": 2})
+    dry = await call(mcp_tunarr, "tunarr_pad_channel", channel=1, minutes=15, min_break_seconds=0)
+    assert dry["dry_run"] is True and not route.called and dry["removed_flex"] == 1
+    assert "note" not in dry  # Cartoons has a filler list
+
+    out = await call(mcp_tunarr, "tunarr_pad_channel", channel=1, minutes=15, min_break_seconds=0, dry_run=False)
+    sent = body(route)
+    assert sent["type"] == "manual" and sent["append"] is False
+    assert sent["lineup"][0] == {"type": "content", "id": "p-ep1", "duration": 22 * MIN}
+    assert all(i["type"] == "content" or i["duration"] > 0 for i in sent["lineup"])
+    end = CARTOONS["startTime"] + sum(i["duration"] for i in sent["lineup"])
+    assert end % (15 * MIN) == 0
+    assert out["total_items"] == 2
+
+
+async def test_pad_channel_without_filler_explains_the_offline_screen(tunarr, mcp_tunarr):
+    tunarr.get(f"{T}/channels/c1").respond(json={**CARTOONS_FULL, "fillerCollections": []})
+    out = await call(mcp_tunarr, "tunarr_pad_channel", channel=1)
+    assert "offline screen" in out["note"] and "tunarr_set_channel_filler" in out["note"]
+
+
+async def test_pad_channel_refuses_slot_schedules(tunarr, mcp_tunarr):
+    tunarr.get(f"{T}/channels/c1/programming").respond(json={
+        "totalPrograms": 1, "lineup": [content("a", 22)], "programs": {}, "startTimeOffsets": [0],
+        "schedule": {"type": "random", "slots": []}})
+    assert "random slot schedule" in await call_error(mcp_tunarr, "tunarr_pad_channel", channel=1, dry_run=False)
+
+
+# -- filler lists -----------------------------------------------------------------
+
+
+async def test_list_filler_lists(tunarr, mcp_tunarr):
+    out = await call(mcp_tunarr, "tunarr_list_filler_lists")
+    assert out["filler_lists"] == [{"id": "f1", "name": "80s Ads", "items": 1, "channels": [
+        {"number": 1, "channel": "Cartoons", "weight": 1, "cooldown_minutes": 0.0}]}]
+    one = await call(mcp_tunarr, "tunarr_list_filler_lists", filler_list="80s ads")
+    assert one["total_items"] == 1 and one["items"][0]["title"] == "Alien (1979)"
+    assert "No Tunarr filler list 'Promos'" in await call_error(mcp_tunarr, "tunarr_list_filler_lists",
+                                                                  filler_list="Promos")
+
+
+async def test_create_filler_list(tunarr, mcp_tunarr):
+    route = tunarr.post(f"{T}/filler-lists").respond(201, json={"id": "f2"})
+    out = await call(mcp_tunarr, "tunarr_create_filler_list", name="Station IDs",
+                     jellyfin_item_ids="ssss0001,bbbb0001,bbbb0001")
+    sent = body(route)
+    assert sent["name"] == "Station IDs"
+    # Tunarr validates whole programs, so each entry carries the program the lookup returned.
+    assert [(p["type"], p["id"], p["program"]["uuid"]) for p in sent["programs"]] == [
+        ("content", "p-ep1", "p-ep1"), ("content", "p-ep2", "p-ep2"), ("content", "p-mov", "p-mov")]
+    assert out["id"] == "f2" and out["items"] == 3 and out["by_type"] == {"episode": 2, "movie": 1}
+    assert out["not_in_tunarr"] == [{"jellyfin_item_id": "aaaa0003", "name": "Third"}]
+
+
+async def test_create_filler_list_refusals(tunarr, mcp_tunarr):
+    assert "exists" in await call_error(mcp_tunarr, "tunarr_create_filler_list", name="80s ads",
+                                        jellyfin_item_ids="bbbb0001")
+    tunarr.get("/Items/aaaa0003").respond(json=JF_EPISODES[2])
+    err = await call_error(mcp_tunarr, "tunarr_create_filler_list", name="New", jellyfin_item_ids="aaaa0003")
+    assert "none of those items are in Tunarr" in err
+
+
+async def test_update_filler_list(tunarr, mcp_tunarr):
+    route = tunarr.put(f"{T}/filler-lists/f1").respond(json={"id": "f1", "name": "Ads", "contentCount": 2})
+    out = await call(mcp_tunarr, "tunarr_update_filler_list", filler_list="80s Ads", name="Ads",
+                     add_jellyfin_item_ids="ssss0001", remove_jellyfin_item_ids="bbbb0001")
+    sent = body(route)
+    assert sent["name"] == "Ads" and [p["id"] for p in sent["programs"]] == ["p-ep1", "p-ep2"]
+    assert (out["added"], out["removed"], out["total_items"]) == (2, 1, 2)
+    assert out["removed_sample"] == ["Alien (1979)"]
+
+
+async def test_update_filler_list_refusals(tunarr, mcp_tunarr):
+    route = tunarr.put(f"{T}/filler-lists/f1")
+    assert "Nothing to change" in await call_error(mcp_tunarr, "tunarr_update_filler_list", filler_list="f1",
+                                                   add_jellyfin_item_ids="bbbb0001")
+    assert "leave the list empty" in await call_error(mcp_tunarr, "tunarr_update_filler_list", filler_list="f1",
+                                                      remove_jellyfin_item_ids="bbbb0001")
+    assert not route.called
+
+
+async def test_delete_filler_list(tunarr, mcp_tunarr_admin):
+    route = tunarr.delete(f"{T}/filler-lists/f1").respond(200)
+    dry = await call(mcp_tunarr_admin, "tunarr_delete_filler_list", filler_list="80s ads")
+    assert dry["would_delete"]["used_by_channels"] == [1] and not route.called
+    out = await call(mcp_tunarr_admin, "tunarr_delete_filler_list", filler_list="80s ads", dry_run=False)
+    assert route.called and out["deleted"]["name"] == "80s Ads"
+
+
+async def test_attach_filler_to_all_channels(tunarr, mcp_tunarr):
+    route = tunarr.post(f"{T}/channels/bulk/fillers").respond(json={"added": 1, "updated": 1})
+    out = await call(mcp_tunarr, "tunarr_set_channel_filler", channels="all", filler_list="80s ads",
+                     weight=2, cooldown_minutes=10)
+    assert body(route) == {"channelIds": ["c1", "c5"], "mode": "add",
+                           "fillers": [{"fillerShowId": "f1", "weight": 2, "cooldownSeconds": 600}]}
+    assert out["attached_to"] == ["1 Cartoons", "5 Movies"] and "tunarr_pad_channel" in out["note"]
+    assert "No Tunarr channel 'Sports'" in await call_error(mcp_tunarr, "tunarr_set_channel_filler",
+                                                            channels="1,Sports", filler_list="f1")
+
+
+async def test_detach_filler(tunarr, mcp_tunarr):
+    c1 = tunarr.put(f"{T}/channels/c1").respond(json=CARTOONS)
+    c5 = tunarr.put(f"{T}/channels/c5").respond(json=MOVIES)
+    out = await call(mcp_tunarr, "tunarr_set_channel_filler", channels="1, Movies", filler_list="f1", remove=True)
+    assert out["detached_from"] == ["1 Cartoons"] and not c5.called
+    sent = body(c1)
+    assert sent["fillerCollections"] == [] and sent["name"] == "Cartoons"
+    for dropped in ("programCount", "sessions", "startTime"):
+        assert dropped not in sent
