@@ -25,7 +25,7 @@ For an interactive version, with guided views and links to the source of each pa
 | Files *(admin mode)* | Inspect an item's files, rename to Jellyfin's naming, merge or split versions, move a duplicate to the trash, restore from the trash |
 | Radarr / Sonarr *(optional)* | Look up and add, list by state (missing, below cutoff…), missing episodes, search now, change profile or monitoring, queue and calendar. In admin mode: rename, delete, manual import of stuck downloads, queue removal. |
 | Seerr *(optional)* | Search, request (seasons, 4K, on behalf of a user), approve or decline, "is my request ready yet?" from approval through the download queue to Jellyfin, issues |
-| Tunarr *(optional)* | Live-TV channels: what's on now and next, a channel's guide and programming, create and edit channels, add Jellyfin movies, episodes, whole shows, collections or playlists by item ID. In admin mode: delete a channel (dry run by default). |
+| Tunarr *(optional)* | Live-TV channels: what's on now and next, a channel's guide and programming, create and edit channels (name, number, logo…), add Jellyfin movies, episodes, whole shows, collections or playlists by item ID, or everything in a genre. In admin mode: delete a channel (dry run by default). |
 
 Notes:
 - **Per-user tools act as `JELLYFIN_USERNAME`** by default. Pass `user` to act on another account.

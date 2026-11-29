@@ -67,8 +67,9 @@ Tunarr tools (`tools/tunarr.py`) register only when `TUNARR_URL` is set.
 - **Auth.** Tunarr has no API key. It's open, or every route needs HTTP Basic auth when Tunarr runs with `TUNARR_BASIC_AUTH_USER`/`_PASSWORD`; ours are `TUNARR_USERNAME`/`TUNARR_PASSWORD`, both or neither. The startup check reads `GET /api/version` (`{"tunarr": ...}`).
 - **Route source.** Check routes against `server/src/api/*.ts` and the zod schemas in `types/src/` in `chrisbenincasa/tunarr` (`docs/generated/tunarr-latest-openapi.json` lags behind).
 - **Jellyfin IDs.** Tunarr's programs are its own UUIDs. `lookup_jellyfin_items` maps Jellyfin item IDs with `POST /api/programming/batch/lookup` (`jellyfin|<media source id>|<item id>`, IDs without dashes). Only items from libraries Tunarr syncs are found; report the rest, don't fail.
-- **Adding.** `tunarr_add_to_channel` expands series, seasons, collections and playlists through `jf.items`, then posts `{"type": "manual", "lineup": [...], "append": true}`. It refuses channels with a slot `schedule`, since a manual save replaces the schedule's lineup.
+- **Adding.** `tunarr_add_to_channel` expands series, seasons, collections, playlists and `genres` (Jellyfin's `Genres=a|b`) through `jf.items`, then posts `{"type": "manual", "lineup": [...], "append": true}`. It refuses channels with a slot `schedule`, since a manual save replaces the schedule's lineup.
 - **Editing.** `PUT /api/channels/{id}` takes the whole channel and replaces its fillers with the posted list, so `tunarr_update_channel` starts from `GET /api/channels/{id}` and leaves out `startTime` (omitted keeps it).
+- **Logos.** `icon_url` sets the channel icon's `path`. Tunarr serves its own uploads: `POST /api/upload/image` (multipart) returns a `fileUrl`. The MCP server can't read the user's files, so upload first and pass that URL.
 - **No user mode.** Tunarr has no per-user permissions, so nothing is `user_safe`.
 - **Never return media source tokens.** `GET /api/media-sources` includes each source's access token; `jellyfin_sources()` keeps only id, name and uri.
 
@@ -160,8 +161,8 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `seerr_list_issues` | *(Seerr)* Reported problems with latest comment |
 | `seerr_request` / `seerr_decide_request` / `seerr_update_issue` | *(Seerr)* Request (seasons, 4K, on behalf of a user); approve/decline; comment/resolve/reopen issues |
 | `tunarr_list_channels` / `tunarr_guide` / `tunarr_channel_programming` | *(Tunarr)* Channels with viewers; now and next on every channel, or one channel's guide; a channel's programming cycle |
-| `tunarr_create_channel` / `tunarr_update_channel` | *(Tunarr)* Create an empty channel; change name, number, group, stealth, on-demand, transcode config |
-| `tunarr_add_to_channel` | *(Tunarr)* Append Jellyfin items, shows, seasons, collections or playlists to a channel; dry run optional |
+| `tunarr_create_channel` / `tunarr_update_channel` | *(Tunarr)* Create an empty channel; change name, number, group, stealth, on-demand, transcode config, logo URL |
+| `tunarr_add_to_channel` | *(Tunarr)* Append Jellyfin items, shows, seasons, collections or playlists, or whole genres, to a channel; dry run optional |
 | `tunarr_delete_channel` | *(Tunarr, admin)* Delete a channel (refuses while watched unless forced); dry run by default |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |

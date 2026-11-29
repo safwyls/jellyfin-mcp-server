@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as dt
 import random
 import uuid
+from collections import Counter
 from typing import Any
 
 from ..client import JellyfinClient, tool_error
@@ -27,7 +28,10 @@ from ..tunarr import TunarrClient, plain_id
 # Jellyfin item types that are one playable program in Tunarr. Anything else (series,
 # seasons, collections, playlists, albums, folders) is expanded into these.
 _PLAYABLE = {"Movie", "Episode", "Video", "MusicVideo", "Audio"}
-_MAX_ITEMS = 5000
+# What a genre pulls in by default; shows are then expanded into their episodes.
+_GENRE_TYPES = ("Movie", "Series")
+_GENRE_TYPE_CHOICES = {"Movie", "Series", "Episode", "MusicVideo", "Video"}
+_MAX_ITEMS = 10000
 # What a new channel starts with; the same defaults Tunarr's own "New channel" page uses.
 _NEW_CHANNEL = {
     "duration": 0,
@@ -46,6 +50,37 @@ _NEW_CHANNEL = {
 # GET /api/channels/{id} fields that PUT doesn't take (or, for startTime, that Tunarr keeps
 # when omitted, so an edit never shifts the schedule).
 _NOT_SAVEABLE = ("fallback", "programCount", "transcoding", "sessions", "startTime", "programs")
+
+
+def shuffle_keeping_episode_order(programs: list[dict], groups: list[str],
+                                  rng: random.Random | None = None) -> list[dict]:
+    """Mix titles randomly while each show's episodes stay in order.
+
+    Each pick takes the next item of a show (or a movie), chosen with weight equal to how many
+    items it has left, so a long show is spread over the whole cycle instead of bunching.
+    """
+    rng = rng or random.Random()
+    queues: dict[str, list[dict]] = {}
+    for program, group in zip(programs, groups, strict=True):
+        queues.setdefault(group, []).append(program)
+    for queue in queues.values():
+        queue.reverse()  # pop() from the end takes them in their original order
+    keys = list(queues)
+    out: list[dict] = []
+    while keys:
+        key = rng.choices(keys, weights=[len(queues[k]) for k in keys])[0]
+        out.append(queues[key].pop())
+        if not queues[key]:
+            keys.remove(key)
+    return out
+
+
+def _icon(current: dict, url: str) -> dict:
+    """The channel icon with a new image URL; "" clears it (Tunarr then shows its default)."""
+    url = url.strip()
+    if url and not url.startswith(("http://", "https://")):
+        raise tool_error(f"icon_url must be an http(s) URL (got '{url}'). Upload the image to Tunarr first.")
+    return {**current, "path": url}
 
 
 def _iso(ms: Any) -> str | None:
@@ -174,28 +209,42 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
         if taken:
             raise tool_error(f"Channel number {number} is taken by '{taken.get('name')}'. Pick another number.")
 
-    async def expand_jellyfin(item_ids: list[str]) -> tuple[list[dict], list[str]]:
-        """Playable Jellyfin items for the given IDs, in order: shows become their episodes
-        (by season and episode), collections and playlists their movies and episodes."""
+    async def expand_item(item: dict, items: list[dict], notes: list[str]) -> None:
+        """Append a Jellyfin item's playable items: itself, or a show's episodes (by season and
+        episode), or a collection's or playlist's movies and episodes."""
+        kind = item.get("Type")
+        if kind in _PLAYABLE:
+            items.append(item)
+            return
+        params: dict[str, Any] = {"ParentId": item["Id"], "Recursive": True, "IsMissing": False,
+                                  "IncludeItemTypes": ",".join(sorted(_PLAYABLE))}
+        if kind in ("Series", "Season"):
+            params.update(IncludeItemTypes="Episode", SortBy="ParentIndexNumber,IndexNumber,SortName")
+        stats = ScanStats()
+        children = [c async for c in iter_items(jf, params, _MAX_ITEMS + 1, stats)]
+        if not children:
+            notes.append(f"{item.get('Name', item['Id'])} ({kind}) has nothing playable in it.")
+        items.extend(children)
+        if len(items) > _MAX_ITEMS:
+            raise tool_error(f"That's more than {_MAX_ITEMS} items. Add fewer at a time "
+                             "(for genres, one media type at a time).")
+
+    async def expand_jellyfin(item_ids: list[str], genres: list[str] | None = None,
+                              media_types: list[str] | None = None) -> tuple[list[dict], list[str]]:
+        """Playable Jellyfin items for the given IDs, then for every movie or show in ``genres``."""
         items: list[dict] = []
         notes: list[str] = []
         for item_id in item_ids:
-            item = await jf.get_item(item_id)
-            kind = item.get("Type")
-            if kind in _PLAYABLE:
-                items.append(item)
-                continue
-            params: dict[str, Any] = {"ParentId": item["Id"], "Recursive": True, "IsMissing": False,
-                                      "IncludeItemTypes": ",".join(sorted(_PLAYABLE))}
-            if kind in ("Series", "Season"):
-                params.update(IncludeItemTypes="Episode", SortBy="ParentIndexNumber,IndexNumber,SortName")
+            await expand_item(await jf.get_item(item_id), items, notes)
+        if genres:
+            params = {"Genres": "|".join(genres), "IncludeItemTypes": ",".join(media_types or _GENRE_TYPES),
+                      "Recursive": True, "IsMissing": False, "SortBy": "SortName"}
             stats = ScanStats()
-            children = [c async for c in iter_items(jf, params, _MAX_ITEMS + 1, stats)]
-            if not children:
-                notes.append(f"{item.get('Name', item_id)} ({kind}) has nothing playable in it.")
-            items.extend(children)
-            if len(items) > _MAX_ITEMS:
-                raise tool_error(f"That's more than {_MAX_ITEMS} items. Add fewer at a time.")
+            matched = [i async for i in iter_items(jf, params, _MAX_ITEMS + 1, stats)]
+            if not matched:
+                notes.append(f"Nothing in Jellyfin has the genre(s) {', '.join(genres)} (see list_genres).")
+            for item in matched:
+                await expand_item(item, items, notes)
         seen: set[str] = set()
         unique = []
         for i in items:
@@ -277,6 +326,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
         group: str = "tunarr",
         transcode_config: str | None = None,
         stealth: bool = False,
+        icon_url: str | None = None,
     ) -> dict:
         """Create an empty Tunarr channel. Fill it with tunarr_add_to_channel.
 
@@ -286,9 +336,11 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             group: Guide group title (default "tunarr").
             transcode_config: Tunarr transcode config by name or ID (default: Tunarr's default).
             stealth: Hide the channel from the M3U and guide (it still streams).
+            icon_url: Channel logo: an http(s) image URL, such as one uploaded to Tunarr.
         """
         if not name.strip():
             raise tool_error("A channel needs a name.")
+        icon = _icon(_NEW_CHANNEL["icon"], icon_url) if icon_url is not None else _NEW_CHANNEL["icon"]
         channels = await tunarr.channels()
         if number is None:
             number = max((c.get("number") or 0 for c in channels), default=0) + 1
@@ -304,6 +356,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             "number": number,
             "groupTitle": group,
             "stealth": stealth,
+            "icon": icon,
             "startTime": int(start.timestamp() * 1000),
             "transcodeConfigId": config["id"],
         }}
@@ -319,9 +372,10 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
         stealth: bool | None = None,
         on_demand: bool | None = None,
         transcode_config: str | None = None,
+        icon_url: str | None = None,
     ) -> dict:
         """Change a Tunarr channel's settings. Only the arguments you pass change; programming,
-        fillers, icon and watermark are kept.
+        fillers, watermark and the rest of the icon settings are kept.
 
         Args:
             channel: Channel number, name or ID.
@@ -331,6 +385,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             stealth: Hide from (True) or show in (False) the M3U and guide.
             on_demand: On-demand mode: the channel pauses while nobody watches.
             transcode_config: Tunarr transcode config by name or ID.
+            icon_url: New logo: an http(s) image URL, such as one uploaded to Tunarr; "" removes it.
         """
         c = await tunarr.find_channel(channel)
         full = await tunarr.get(f"/api/channels/{c['id']}") or {}
@@ -354,6 +409,9 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             config = await pick_transcode_config(transcode_config)
             body["transcodeConfigId"] = config["id"]
             changed["transcode_config"] = config.get("name", "")
+        if icon_url is not None:
+            body["icon"] = _icon(full.get("icon") or _NEW_CHANNEL["icon"], icon_url)
+            changed["icon_url"] = body["icon"]["path"]
         if not changed:
             raise tool_error("Nothing to change: pass at least one setting.")
         saved = await tunarr.put(f"/api/channels/{c['id']}", json=body) or {}
@@ -362,13 +420,16 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
     @tool("write")
     async def tunarr_add_to_channel(
         channel: str | int,
-        jellyfin_item_ids: str,
+        jellyfin_item_ids: str = "",
+        genres: str | None = None,
+        media_types: str = "Movie,Series",
         shuffle: bool = False,
         skip_existing: bool = True,
         dry_run: bool = False,
     ) -> dict:
         """Append Jellyfin movies, episodes, whole shows or seasons, collections or playlists to
-        the end of a Tunarr channel's programming. Shows are added in episode order.
+        the end of a Tunarr channel's programming, picked by item ID or by genre. Shows play in
+        episode order, also when shuffled.
 
         Tunarr only knows items from the Jellyfin libraries it syncs; others are reported in
         not_in_tunarr. Channels run by a slot schedule are refused (edit those in Tunarr).
@@ -376,13 +437,21 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
         Args:
             channel: Channel number, name or ID.
             jellyfin_item_ids: Comma-separated Jellyfin item IDs (from search_media, browse_library...).
-            shuffle: Shuffle the new items before adding them.
+            genres: Comma-separated Jellyfin genre names (see list_genres), matching any: adds every
+                movie and show in them. Combines with jellyfin_item_ids.
+            media_types: With genres, which types to take: Movie, Series (both by default), Episode,
+                MusicVideo or Video, comma-separated.
+            shuffle: Mix the new items in random order; each show's episodes stay in order.
             skip_existing: Leave out items already on the channel (default True).
             dry_run: Only report what would be added.
         """
         ids = split_csv(jellyfin_item_ids)
-        if not ids:
-            raise tool_error("Pass at least one Jellyfin item ID.")
+        genre_list = split_csv(genres)
+        types = split_csv(media_types)
+        if not ids and not genre_list:
+            raise tool_error("Pass Jellyfin item IDs, genres, or both.")
+        if bad := [t for t in types if t not in _GENRE_TYPE_CHOICES]:
+            raise tool_error(f"Unknown media type(s) {', '.join(bad)}. Use {', '.join(sorted(_GENRE_TYPE_CHOICES))}.")
         c = await tunarr.find_channel(channel)
         current = await tunarr.get(f"/api/channels/{c['id']}/programming") or {}
         if schedule := current.get("schedule"):
@@ -392,11 +461,12 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
                 "so change its slots in Tunarr's web UI instead."
             )
 
-        items, notes = await expand_jellyfin(ids)
+        items, notes = await expand_jellyfin(ids, genre_list, types)
         found = await tunarr.lookup_jellyfin_items([i["Id"] for i in items])
         existing = {i.get("id") for i in current.get("lineup") or [] if i.get("type") == "content"}
 
         to_add: list[dict] = []
+        shows: list[str] = []  # each program's show (or its own ID), for shuffling
         missing: list[dict] = []
         already = 0
         for item in items:
@@ -409,8 +479,9 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
                 notes.append(f"Skipped {program_title(program)}: Tunarr has no duration for it.")
             else:
                 to_add.append(_with_jellyfin_parents(program, item))
+                shows.append(item.get("SeriesId") or item.get("Id"))
         if shuffle:
-            random.shuffle(to_add)
+            to_add = shuffle_keeping_episode_order(to_add, shows)
 
         out: dict[str, Any] = {"number": c.get("number"), "channel": c.get("name", "")}
         adds_ms = sum(p["duration"] for p in to_add)
@@ -425,6 +496,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
             out.update(added=len(to_add), added_hours=_hours(adds_ms),
                        total_items=saved.get("totalPrograms", len(current.get("lineup") or []) + len(to_add)))
         if to_add:
+            out["by_type"] = dict(Counter(p.get("type") or "other" for p in to_add))
             out["sample"] = [program_title(p) for p in to_add[:15]]
         if already:
             out["already_on_channel"] = already
