@@ -338,7 +338,7 @@ A container with `JELLYFIN_MCP_MODE=user` gives each of your Jellyfin users thei
 - their playlists and instant mixes
 - playback control on their own devices
 
-With Seerr configured, they can also search, request titles in their own name, and follow their own requests. Seerr matches them by their Jellyfin account, so each person needs to have signed in to Seerr once. Nothing else is offered: no scans, metadata edits, collections, scheduled tasks, Radarr/Sonarr, admin or file tools. Tools never take a `user` argument here, and sessions from other people are filtered out.
+With Seerr configured, they can also search, request titles in their own name, and follow their own requests. Seerr matches them by their Jellyfin account, so each person needs to have signed in to Seerr once. Their Seerr calls are made as them (Seerr's `X-API-User` header), so Seerr applies their own request permissions, quotas and auto-approve settings, not the API key's. Nothing else is offered: no scans, metadata edits, collections, scheduled tasks, Radarr/Sonarr, admin or file tools. Tools never take a `user` argument here, and sessions from other people are filtered out.
 
 **Requirements:**
 - Quick Connect enabled in Jellyfin (**Dashboard → General → Quick Connect**).
@@ -353,7 +353,7 @@ MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
 
 The domain's DNS must point at the host, and ports 80 and 443 must reach it, so Caddy can get a certificate.
 
-**With your own reverse proxy:** remove the `caddy` service, publish the MCP container's port 8000, and proxy your domain to it. Streamable HTTP needs response buffering off, which Caddy and Traefik do by default; in Nginx Proxy Manager add `proxy_buffering off;`. On TrueNAS, install it as a second custom app with `JELLYFIN_MCP_MODE: user`, `JELLYFIN_URL`, `MCP_PUBLIC_URL` and a dataset mounted at `/data`.
+**With your own reverse proxy:** remove the `caddy` service, publish the MCP container's port 8000, and proxy your domain to it. Streamable HTTP needs response buffering off, which Caddy and Traefik do by default; in Nginx Proxy Manager add `proxy_buffering off;`. Set `FORWARDED_ALLOW_IPS` on the MCP container to the proxy's address (or `*` if only the proxy can reach it), so the server sees each visitor's address. `/connect` uses that address to limit sign-ins: at most 3 waiting codes and 10 new codes per 10 minutes from one address. Without it, every visitor shares the proxy's address and the limit. On TrueNAS, install it as a second custom app with `JELLYFIN_MCP_MODE: user`, `JELLYFIN_URL`, `MCP_PUBLIC_URL` and a dataset mounted at `/data`.
 
 **Looking after links:**
 - **Storage.** Links are stored in `/data/links.json`. Keep that volume; without it everyone has to reconnect after an update. The file holds only a hash of each link's secret, so it can't be turned back into working links. It does hold each person's Jellyfin token, so keep it private.

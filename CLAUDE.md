@@ -66,7 +66,8 @@ User mode (`JELLYFIN_MCP_MODE=user`) serves the server's Jellyfin users over HTT
 - **Use the caller's token.** `JellyfinClient` sends the link's token on every request and has no default credentials in this mode. A 401 removes the link.
 - **No admin routes.** Admin-only routes such as `/Library/VirtualFolders` and `/System/Info` fail with a user token. Branch on `jf.user_mode` (see `library.library_folders`, `server_version`).
 - **Filter what Jellyfin shows admins.** Filter results Jellyfin would show an admin user for other people, such as sessions (`sessions.get_sessions`).
-- **Seerr as the caller.** Seerr calls use Seerr's API key, so scope them explicitly to the caller's Seerr user (`caller_seerr_id`).
+- **Seerr as the caller.** In user mode, `seerr` inside `tools/seerr.py` is a `SeerrAsCaller`: it sends `X-API-User: <caller's Seerr ID>`, so Seerr applies the caller's own permissions, quotas and auto-approve. Without it the API key acts as Seerr's admin and auto-approves everything. Only the account lookups (`caller_seerr_id`, `find_user`) use `admin_seerr`. Don't send `userId` in user mode (Seerr refuses it from non-managers), and still scope results to `caller_seerr_id` as a second check.
+- **Sign-in limits.** `/connect/start` limits each client address (3 waiting codes, 10 starts per 10 minutes). Behind a proxy that needs `FORWARDED_ALLOW_IPS`.
 
 `tests/test_user_mode.py` covers config, links, `/connect`, tool scoping and an HTTP round trip.
 

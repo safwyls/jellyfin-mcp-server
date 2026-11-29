@@ -8,6 +8,7 @@ to Jellyfin, answering "is it downloaded yet?".
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
 from fastmcp.exceptions import ToolError
@@ -35,6 +36,29 @@ def _year(date: str | None) -> int | None:
     return int(date[:4]) if date and date[:4].isdigit() else None
 
 
+class SeerrAsCaller:
+    """User mode: Seerr calls made as the caller, with Seerr's X-API-User header.
+
+    Seerr then applies that user's own permissions, quotas and approval rules. Without the
+    header the API key acts as Seerr's admin, which auto-approves every request it makes,
+    even one made on someone else's behalf.
+    """
+
+    def __init__(self, seerr: ArrClient, caller_id: Callable[[], Awaitable[int]]):
+        self._seerr = seerr
+        self._caller_id = caller_id
+
+    async def request(self, method: str, path: str, **kwargs: Any) -> Any:
+        headers = {"X-API-User": str(await self._caller_id())}
+        return await self._seerr.request(method, path, headers=headers, **kwargs)
+
+    async def get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.request("GET", path, params=params)
+
+    async def post(self, path: str, json: Any = None, params: dict[str, Any] | None = None) -> Any:
+        return await self.request("POST", path, params=params, json=json)
+
+
 def register(
     tool: ToolRegistrar,
     jf: JellyfinClient,
@@ -42,6 +66,12 @@ def register(
     radarr: ArrClient | None = None,
     sonarr: ArrClient | None = None,
 ) -> None:
+    # Only the lookups of Seerr accounts use the API key's own (admin) user. In user mode, every
+    # other call goes out as the caller, so Seerr itself enforces what they may do.
+    admin_seerr = seerr
+    if jf.user_mode:
+        seerr = SeerrAsCaller(admin_seerr, lambda: caller_seerr_id())
+
     async def media_title(media_type: str | None, tmdb_id: int | None, cache: dict) -> dict:
         """Title and year for a TMDb ID (requests only carry IDs). Never raises."""
         key = (media_type, tmdb_id)
@@ -78,7 +108,7 @@ def register(
         return out
 
     async def find_user(name: str) -> dict:
-        data = await seerr.get("/api/v1/user", params={"take": 100, "q": name}) or {}
+        data = await admin_seerr.get("/api/v1/user", params={"take": 100, "q": name}) or {}
         wanted = name.strip().lower()
         users = data.get("results", [])
         for u in users:
@@ -96,11 +126,11 @@ def register(
         if link.user_id not in caller_ids:
             match: dict | None = None
             try:
-                match = await seerr.get(f"/api/v1/user/jellyfin/{link.user_id.replace('-', '')}")
+                match = await admin_seerr.get(f"/api/v1/user/jellyfin/{link.user_id.replace('-', '')}")
             except ToolError:
                 pass  # Older Seerr has no such route, or no such user; search by name instead.
             if not match:
-                data = await seerr.get("/api/v1/user", params={"take": 100, "q": link.user_name}) or {}
+                data = await admin_seerr.get("/api/v1/user", params={"take": 100, "q": link.user_name}) or {}
                 match = next(
                     (u for u in data.get("results", [])
                      if same_id(u.get("jellyfinUserId"), link.user_id)
@@ -302,10 +332,9 @@ def register(
                     raise tool_error(f"seasons must be 'all' or numbers like '1,2' (got '{seasons}').") from e
                 if not body["seasons"]:
                     raise tool_error("seasons is empty; pass 'all' or season numbers.")
-        if jf.user_mode:
-            # Made in the caller's name, so Seerr applies their quotas and approval rules.
-            body["userId"] = await caller_seerr_id()
-        elif user:
+        # In user mode the request is sent as the caller (SeerrAsCaller), so it's in their name
+        # already. Seerr refuses userId from anyone who can't manage requests.
+        if user and not jf.user_mode:
             body["userId"] = (await find_user(user))["id"]
         created = await seerr.post("/api/v1/request", json=body)
         return await summarize_request(created or {}, {})

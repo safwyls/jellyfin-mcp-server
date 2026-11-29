@@ -24,6 +24,9 @@ services:
       JELLYFIN_URL: ${JELLYFIN_URL}
       # The address people use; personal links are built from it.
       MCP_PUBLIC_URL: https://${MCP_DOMAIN}
+      # Take client addresses from Caddy's X-Forwarded-For, for the per-address limit on new
+      # sign-ins. Safe because only Caddy can reach this container (no published ports).
+      FORWARDED_ALLOW_IPS: "*"
       # Optional: let people request titles through Seerr in their own name.
       # SEERR_URL: "http://192.168.0.3:5055"
       # SEERR_API_KEY: "your-seerr-api-key"

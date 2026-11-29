@@ -19,6 +19,7 @@ from starlette.testclient import TestClient
 
 from jellyfin_mcp.client import JellyfinClient
 from jellyfin_mcp.config import ConfigError
+from jellyfin_mcp.connect import STARTS_PER_CLIENT, QuickConnectFlow
 from jellyfin_mcp.links import LinkStore, RedactLinkSecrets, secret_from
 from jellyfin_mcp.registry import without_args
 from jellyfin_mcp.server import create_server, http_options
@@ -306,14 +307,41 @@ def seerr_user_settings(tmp_path):
 
 
 async def test_seerr_request_is_made_as_the_caller(tmp_path, ujf, alice):
-    ujf.get(f"{Q}/user/jellyfin/ualice").respond(json={"id": 7, "displayName": "alice"})
+    lookup = ujf.get(f"{Q}/user/jellyfin/ualice").respond(json={"id": 7, "displayName": "alice"})
     post = ujf.post(f"{Q}/request").respond(json={"id": 50, "status": 1, "type": "movie",
                                                   "media": {"tmdbId": 348, "mediaType": "movie"}})
-    ujf.get(f"{Q}/movie/348").respond(json={"id": 348, "title": "Alien", "releaseDate": "1979-05-25"})
+    title = ujf.get(f"{Q}/movie/348").respond(json={"id": 348, "title": "Alien", "releaseDate": "1979-05-25"})
     async with client_as(seerr_user_settings(tmp_path), alice[1]) as c:
         result = await call(c, "seerr_request", media_type="movie", tmdb_id=348)
-    assert json.loads(post.calls[-1].request.content)["userId"] == 7
+    # Sent as alice, so Seerr applies her permissions and approval rules rather than the API key's
+    # admin auto-approve. Seerr refuses userId from non-managers, so it's left out.
+    request = post.calls[-1].request
+    assert request.headers["X-API-User"] == "7"
+    assert "userId" not in json.loads(request.content)
+    assert title.calls[-1].request.headers["X-API-User"] == "7"
+    # Finding alice's Seerr account needs the API key's own user.
+    assert "X-API-User" not in lookup.calls[-1].request.headers
     assert result["title"] == "Alien"
+
+
+async def test_seerr_search_and_requests_are_made_as_the_caller(tmp_path, ujf, alice):
+    ujf.get(f"{Q}/user/jellyfin/ualice").respond(json={"id": 7})
+    search = ujf.get(f"{Q}/search").respond(json={"results": []})
+    requests = ujf.get(f"{Q}/request").respond(json={"pageInfo": {"results": 0}, "results": []})
+    async with client_as(seerr_user_settings(tmp_path), alice[1]) as c:
+        await call(c, "seerr_search", query="alien")
+        await call(c, "seerr_list_requests", filter="all")
+    assert search.calls[-1].request.headers["X-API-User"] == "7"
+    assert requests.calls[-1].request.headers["X-API-User"] == "7"
+    assert params_of(requests)["requestedBy"] == "7"
+
+
+async def test_seerr_outside_user_mode_uses_the_api_keys_user(tmp_path, jf):
+    post = jf.post(f"{Q}/request").respond(json={"id": 50, "status": 2, "type": "movie", "media": {"tmdbId": 348}})
+    jf.get(f"{Q}/movie/348").respond(json={"id": 348, "title": "Alien"})
+    async with Client(create_server(make_settings(**SEERR_ENV))) as c:
+        await call(c, "seerr_request", media_type="movie", tmdb_id=348)
+    assert "X-API-User" not in post.calls[-1].request.headers
 
 
 async def test_seerr_user_found_by_name_on_older_seerr(tmp_path, ujf, alice):
@@ -426,6 +454,28 @@ def test_quick_connect_disabled(ujf, web):
     ujf.post("/QuickConnect/Initiate").respond(401, text="Quick connect is disabled")
     r = web.post("/connect/start")
     assert r.status_code == 503 and "Quick Connect is turned off" in r.json()["error"]
+
+
+def test_one_address_keeps_at_most_three_waiting_codes(ujf, web):
+    ujf.post("/QuickConnect/Initiate").respond(json={"Secret": "s", "Code": "1"})
+    ujf.get("/QuickConnect/Connect").respond(json={"Authenticated": False})
+    ids = [web.post("/connect/start").json()["id"] for _ in range(4)]
+    # The fourth code replaced the oldest, so one address can't fill every sign-in slot.
+    assert web.get("/connect/status", params={"id": ids[0]}).json()["state"] == "expired"
+    for pending_id in ids[1:]:
+        assert web.get("/connect/status", params={"id": pending_id}).json() == {"state": "waiting"}
+
+
+async def test_new_codes_are_limited_per_address(tmp_path, ujf):
+    initiate = ujf.post("/QuickConnect/Initiate").respond(json={"Secret": "s", "Code": "1"})
+    flow = QuickConnectFlow(user_settings(tmp_path), LinkStore(tmp_path))
+    for _ in range(STARTS_PER_CLIENT):
+        assert (await flow.start("203.0.113.5"))[0] == 200
+    status, body = await flow.start("203.0.113.5")
+    assert status == 429 and "this address" in body["error"]
+    assert initiate.call_count == STARTS_PER_CLIENT  # refused before asking Jellyfin
+    # Other people aren't affected.
+    assert (await flow.start("198.51.100.7"))[0] == 200
 
 
 def test_unknown_or_expired_sign_in(ujf, web):

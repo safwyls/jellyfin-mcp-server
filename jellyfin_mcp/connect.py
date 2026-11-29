@@ -31,6 +31,12 @@ log = logging.getLogger("jellyfin_mcp")
 # Jellyfin's Quick Connect codes expire after about 10 minutes.
 PENDING_TTL_SECONDS = 600
 MAX_PENDING = 100
+# Per client address, so one address can't use up every sign-in slot. A new code from an address
+# that already has PENDING_PER_CLIENT waiting replaces its oldest; STARTS_PER_CLIENT caps how many
+# it can ask Jellyfin for within START_WINDOW_SECONDS.
+PENDING_PER_CLIENT = 3
+STARTS_PER_CLIENT = 10
+START_WINDOW_SECONDS = 600
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
@@ -39,6 +45,7 @@ class Pending:
     qc_secret: str
     device_id: str
     expires_at: float
+    client: str = ""
 
 
 class QuickConnectFlow:
@@ -52,6 +59,7 @@ class QuickConnectFlow:
         self.links = links
         self._transport = transport
         self._pending: dict[str, Pending] = {}
+        self._starts: dict[str, list[float]] = {}  # client address -> recent start times
 
     def link_url(self, secret: str) -> str:
         return f"{self.settings.public_url}{LINK_PATH_PREFIX}{secret}/{self.settings.path.strip('/')}"
@@ -72,11 +80,26 @@ class QuickConnectFlow:
         now = time.monotonic()
         for key in [k for k, p in self._pending.items() if p.expires_at < now]:
             del self._pending[key]
+        cutoff = now - START_WINDOW_SECONDS
+        for client in list(self._starts):
+            recent = [t for t in self._starts[client] if t > cutoff]
+            if recent:
+                self._starts[client] = recent
+            else:
+                del self._starts[client]
 
-    async def start(self) -> tuple[int, dict]:
+    async def start(self, client: str = "") -> tuple[int, dict]:
         self._purge()
+        starts = self._starts.setdefault(client, [])
+        if len(starts) >= STARTS_PER_CLIENT:
+            return 429, {"error": "Too many codes requested from this address. Try again in a few minutes."}
+        # Drop this address's oldest waiting codes, so it never holds more than PENDING_PER_CLIENT.
+        own = [k for k, p in self._pending.items() if p.client == client]
+        for key in own[: max(0, len(own) - PENDING_PER_CLIENT + 1)]:
+            del self._pending[key]
         if len(self._pending) >= MAX_PENDING:
             return 429, {"error": "Too many sign-ins in progress. Try again in a few minutes."}
+        starts.append(time.monotonic())
         device_id = f"jellyfin-mcp-link-{uuid.uuid4().hex}"
         try:
             async with self._jellyfin() as jf:
@@ -94,7 +117,7 @@ class QuickConnectFlow:
         pending_id = secrets.token_urlsafe(24)
         self._pending[pending_id] = Pending(
             qc_secret=data["Secret"], device_id=device_id,
-            expires_at=time.monotonic() + PENDING_TTL_SECONDS,
+            expires_at=time.monotonic() + PENDING_TTL_SECONDS, client=client,
         )
         return 200, {"id": pending_id, "code": data["Code"], "expires_in": PENDING_TTL_SECONDS}
 
@@ -156,8 +179,10 @@ def register_routes(mcp, flow: QuickConnectFlow) -> None:
         return HTMLResponse(CONNECT_PAGE, headers={**_NO_STORE, **_PAGE_SECURITY})
 
     @mcp.custom_route("/connect/start", methods=["POST"])
-    async def connect_start(_request: Request) -> Response:
-        code, body = await flow.start()
+    async def connect_start(request: Request) -> Response:
+        # Behind a reverse proxy this is the proxy's address unless uvicorn trusts its
+        # X-Forwarded-For (FORWARDED_ALLOW_IPS; compose.users.yaml sets it).
+        code, body = await flow.start(request.client.host if request.client else "")
         return JSONResponse(body, status_code=code, headers=_NO_STORE)
 
     @mcp.custom_route("/connect/status", methods=["GET"])

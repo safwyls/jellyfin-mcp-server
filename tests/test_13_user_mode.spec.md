@@ -38,6 +38,11 @@ Tools under test: the `/connect` page and flow, personal links, and the 28 user-
 - **And** the same secret works as `Authorization: Bearer <secret>` on `<MCP_PUBLIC_URL>/mcp`
 - **And** `<MCP_PUBLIC_URL>/mcp` with no token returns 401
 
+### Test: sign-ins are limited per address
+- **When** I press "Get a Quick Connect code" 11 times within 10 minutes from one address
+- **Then** the 11th fails with "Too many codes requested from this address", and a second device on another network can still get a code
+- **And** behind Caddy, the limit applies per visitor, not to everyone at once (`FORWARDED_ALLOW_IPS` is set)
+
 ### Test: secrets stay out of logs
 - **Then** the server's access log shows requests as `/u/***/mcp`
 
@@ -73,6 +78,7 @@ Tools under test: the `/connect` page and flow, personal links, and the 28 user-
 - **Given** the test user has signed in to Seerr once with Jellyfin
 - **When** I call `seerr_request(media_type="movie", tmdb_id=<a title not yet requested>)`
 - **Then** Seerr shows the request made by the test user, under their quota
+- **And** it waits for approval, unless the test user has auto-approve in Seerr (the API key's admin auto-approve doesn't apply)
 - **When** I call `seerr_list_requests(filter="all")`
 - **Then** only the test user's requests are listed
 - **When** I call `seerr_request_status(<someone else's request id>)`
