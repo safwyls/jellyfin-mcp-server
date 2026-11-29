@@ -33,7 +33,13 @@ services:
       # SEERR_URL: "http://192.168.0.3:5055"
       # SEERR_API_KEY: "your-seerr-api-key"
       # File tools (admin mode): only needed if media isn't mounted at Jellyfin's own paths.
-      # JELLYFIN_MCP_PATH_MAP: "/movies=/data/movies;/tv=/data/tv"
+      # JELLYFIN_MCP_PATH_MAP: "/movies=/media/movies;/tv=/media/tv"
+      # GitHub sign-in for Claude's web, desktop and mobile apps (see README). Needs HTTPS
+      # in front of this container and the /data volume below.
+      # MCP_PUBLIC_URL: "https://jf-admin.example.com"
+      # MCP_GITHUB_CLIENT_ID: "Ov23li..."
+      # MCP_GITHUB_CLIENT_SECRET: "your-client-secret"
+      # MCP_GITHUB_ALLOWED_USERS: "your-github-login"
     # File tools (admin mode) need the media folders mounted read-write, ideally at the
     # same paths the Jellyfin container uses (list_libraries shows them; /movies and /tv
     # below are examples), and the same user as Jellyfin for permissions.
@@ -41,3 +47,5 @@ services:
     # volumes:
     #   - /mnt/tank/media/movies:/movies   # host path : Jellyfin's path
     #   - /mnt/tank/media/tv:/tv
+    #   # GitHub sign-in keeps its sign-ins here; writable by the container's user.
+    #   - /mnt/tank/apps/jellyfin-mcp:/data

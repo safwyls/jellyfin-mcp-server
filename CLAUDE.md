@@ -17,6 +17,7 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 - `jellyfin_mcp/registry.py` — `ToolRegistrar`. Register tools with `@tool("read" | "write" | "admin", destructive=..., idempotent=..., read_only=..., user_safe=...)`. The level decides which modes include the tool and sets its MCP annotations. Admin tools that only read pass `read_only=True`. `user_safe=True` adds the tool to user mode (see below).
 - `jellyfin_mcp/links.py` — user mode's personal links: `LinkStore` (`<data_dir>/links.json`), `LinkVerifier`, `/u/<secret>/mcp` path handling, log redaction
 - `jellyfin_mcp/connect.py` — the `/connect` page and its Quick Connect flow
+- `jellyfin_mcp/github_auth.py` — optional GitHub sign-in (OAuth) for Claude's web/mobile connectors: FastMCP's `GitHubProvider` plus an allowlist (`MCP_GITHUB_ALLOWED_USERS`) checked on every request
 - `jellyfin_mcp/healthcheck.py` — the Docker `HEALTHCHECK` (follows `MCP_TLS_CERT`)
 - `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
 - `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
@@ -175,4 +176,11 @@ Also run the relevant live test specs against the real server to verify correctn
 
 ## Authentication
 
-This server uses API key authentication (not user tokens). The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists. User mode is the exception: it uses each caller's own Quick Connect token and has no API key.
+MCP clients authenticate in one of these ways:
+- **Bearer token.** `MCP_AUTH_TOKEN`.
+- **GitHub sign-in.** `MCP_GITHUB_*` with `MCP_PUBLIC_URL`, for Claude's web, desktop and mobile connectors, which can't send headers.
+- **Personal links.** User mode only.
+
+With GitHub sign-in and a token both set, `create_server` combines them with `MultiAuth(required_scopes=[])`, because the static token has no scopes. GitHub sign-in refuses to start without an allowlist and without a writable `<data_dir>/oauth`, where it keeps its state (it sets `fastmcp.settings.home` there). Clients may only be sent back to `MCP_OAUTH_REDIRECT_URIS` (default: Claude's callbacks and `http://localhost:*`). `tests/test_github_auth.py` covers it.
+
+Jellyfin itself is called with the API key, not user tokens. The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists. User mode is the exception: it uses each caller's own Quick Connect token and has no API key.

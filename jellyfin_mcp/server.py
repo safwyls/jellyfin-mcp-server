@@ -8,7 +8,7 @@ import sys
 
 import httpx
 from fastmcp import FastMCP
-from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.auth import AccessToken, AuthProvider, MultiAuth, TokenVerifier
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -16,6 +16,7 @@ from . import connect
 from .arr import ArrClient, check_arr_connection
 from .client import JellyfinClient, check_connection
 from .config import ConfigError, Settings, load_dotenv_files, load_settings
+from .github_auth import github_auth
 from .links import LinkStore, LinkVerifier, RedactLinkSecrets
 from .registry import ToolRegistrar
 from .tools import (
@@ -117,9 +118,16 @@ def create_server(
     and every tool call runs as the link's Jellyfin user.
     """
     links = LinkStore(settings.data_dir) if settings.user_mode else None
-    auth: TokenVerifier | None
+    auth: AuthProvider | None
     if links is not None:
         auth = LinkVerifier(links, mcp_path=settings.path)
+    elif settings.github:
+        # Claude's connectors sign in with GitHub. MCP_AUTH_TOKEN, if set, keeps working
+        # alongside for clients that send a bearer token (Claude Code). The GitHub side checks
+        # its own scopes, so the combination requires none (a static token carries none).
+        github = github_auth(settings)
+        auth = MultiAuth(server=github, verifiers=[StaticBearerVerifier(settings.auth_token)],
+                         required_scopes=[]) if settings.auth_token else github
     elif settings.transport != "stdio" and settings.auth_token:
         auth = StaticBearerVerifier(settings.auth_token)
     else:
@@ -170,6 +178,9 @@ def create_server(
 
     if links is not None:
         log.info("User mode: %d personal link(s); new ones at %s/connect", len(links), settings.public_url)
+    if settings.github:
+        log.info("GitHub sign-in on for %s at %s%s", ", ".join(settings.github.allowed_users),
+                 settings.public_url, settings.path)
     services = [s.name for s in (settings.radarr, settings.sonarr, settings.seerr) if s]
     log.info(
         "Mode '%s': %d tools enabled%s%s",
@@ -192,13 +203,16 @@ def main() -> None:
     except ConfigError as e:
         sys.exit(f"Configuration error: {e}")
 
-    mcp = create_server(settings)
+    try:
+        mcp = create_server(settings)
+    except ConfigError as e:
+        sys.exit(f"Configuration error: {e}")
 
     if settings.transport == "stdio":
         mcp.run(show_banner=False)
         return
 
-    if not settings.auth_token and not settings.user_mode:
+    if not settings.auth_token and not settings.user_mode and not settings.github:
         log.warning(
             "MCP_AUTH_TOKEN is not set; the MCP endpoint is open to anyone who can reach it."
         )

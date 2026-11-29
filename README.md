@@ -203,8 +203,11 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 | `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`, `http`, or `sse` |
 | `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | `0.0.0.0` / `8000` / `/mcp` | Listen address and endpoint path |
 | `MCP_TLS_CERT` / `MCP_TLS_KEY` | *(empty)* | PEM certificate and key files; set both to serve HTTPS directly (see [HTTPS](#https)) |
-| `MCP_PUBLIC_URL` | *(empty)* | `user` mode only: the `https://` address people reach the server at, e.g. `https://mcp.example.com` |
-| `JELLYFIN_MCP_DATA_DIR` | `data` (`/data` in Docker) | `user` mode only: where personal links are stored |
+| `MCP_PUBLIC_URL` | *(empty)* | `user` mode and GitHub sign-in: the `https://` address clients reach the server at, e.g. `https://mcp.example.com` |
+| `MCP_GITHUB_CLIENT_ID` / `MCP_GITHUB_CLIENT_SECRET` | *(empty)* | Optional: GitHub sign-in for Claude's web, desktop and mobile apps (see [Admin access from Claude on the web](#admin-access-from-claude-on-the-web-and-phone)) |
+| `MCP_GITHUB_ALLOWED_USERS` | *(empty)* | With GitHub sign-in: the GitHub logins or numeric user IDs allowed in, comma-separated. Required. |
+| `MCP_OAUTH_REDIRECT_URIS` | Claude's apps and `http://localhost:*` | With GitHub sign-in: where clients may be sent back after signing in |
+| `JELLYFIN_MCP_DATA_DIR` | `data` (`/data` in Docker) | Where `user` mode keeps personal links and GitHub sign-in keeps its sign-ins (`oauth/`) |
 | `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
 | `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Optional: enables the Radarr tools. Use the URL as reached from the container, including any URL base, e.g. `http://192.168.0.3:7878`. |
 | `SONARR_URL` / `SONARR_API_KEY` | *(empty)* | Optional: enables the Sonarr tools, e.g. `http://192.168.0.3:8989`. |
@@ -214,7 +217,7 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 
 `GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
 
-In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or [HTTPS](#https). Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look. To give other people access, don't share the token: run a second container in [`user` mode](#sharing-with-your-jellyfin-users-user-mode).
+In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or [HTTPS](#https). Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look. To give other people access, don't share the token: run a second container in [`user` mode](#sharing-with-your-jellyfin-users-user-mode). To use the admin server from Claude's web or mobile app, turn on [GitHub sign-in](#admin-access-from-claude-on-the-web-and-phone).
 
 ### HTTPS
 
@@ -223,6 +226,29 @@ There are two ways to serve HTTPS:
 - **Directly.** Mount a certificate and key into the container and set `MCP_TLS_CERT` and `MCP_TLS_KEY` to their paths. The server then speaks HTTPS on `MCP_PORT`, and the health check follows. You renew the certificate yourself and restart the container to load a new one.
 
 Either way, clients connect to `https://…/mcp`.
+
+### Admin access from Claude on the web and phone
+
+Claude's web, desktop and mobile apps add servers as custom connectors. They can't send `MCP_AUTH_TOKEN`; they sign in with OAuth. Turn on GitHub sign-in and only the GitHub accounts you list get in, behind GitHub's own password and two-factor check. Nothing secret goes in the URL.
+
+1. **Give the server an HTTPS address.** Use its own hostname, e.g. `https://jf-admin.example.com`, through a reverse proxy (see [HTTPS](#https)). Claude connects from Anthropic's servers, so the address must be reachable from the internet.
+2. **Create a GitHub OAuth app.** Go to GitHub → **Settings → Developer settings → OAuth Apps → New OAuth App**. Set the homepage URL to your address and the **Authorization callback URL** to `https://jf-admin.example.com/auth/callback`. Generate a client secret.
+3. **Configure the container:**
+   ```yaml
+   JELLYFIN_MCP_MODE: admin
+   MCP_PUBLIC_URL: https://jf-admin.example.com
+   MCP_GITHUB_CLIENT_ID: Ov23li...
+   MCP_GITHUB_CLIENT_SECRET: your-client-secret
+   MCP_GITHUB_ALLOWED_USERS: your-github-login
+   ```
+   Mount a volume at `/data`, so sign-ins survive restarts. They're kept encrypted in `/data/oauth`. If you keep `MCP_AUTH_TOKEN`, it still works alongside for Claude Code on your LAN.
+4. **Add the connector.** In Claude, go to **Settings → Connectors → Add custom connector** and enter `https://jf-admin.example.com/mcp`, with the OAuth fields left empty. Claude opens this server's consent page, then GitHub's sign-in.
+
+Things to know:
+- **Who gets in.** `MCP_GITHUB_ALLOWED_USERS` takes logins or numeric user IDs. An ID keeps working if you rename your account, and a login you give up could be claimed by someone else. The log shows each account's ID the first time it signs in. Anyone else can complete GitHub's sign-in, but every request they make is refused.
+- **Where sign-ins go back to.** Clients can only ask to be sent back to Claude's apps (`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`) or to `http://localhost` (Claude Code). So a link someone crafts can't send your sign-in elsewhere. `MCP_OAUTH_REDIRECT_URIS` changes the list.
+- **Signing a connection out.** Remove the connector in Claude, or revoke the OAuth app in GitHub → **Settings → Applications**. Requests stop within 5 minutes, because the server re-checks with GitHub that often.
+- **Mode.** Everything the connector does uses this server's mode and API key. If you mainly browse and fix metadata away from home, a `standard` server for the web and `admin` on your LAN is the safer split.
 
 ### Any Docker host
 
@@ -290,7 +316,7 @@ Collection and playlist libraries, such as Jellyfin's internal `/config/data/col
 
 On startup, the app log shows one line per library folder, saying whether it's `writable`, `read-only` or `NOT MOUNTED`. To check a single item, run `list_item_files` on it: `visible: true` means the container can see its file.
 
-If you can't mount at Jellyfin's paths, map them instead. For example, with Jellyfin's `/movies` and `/tv` mounted at `/data/movies` and `/data/tv` in the MCP container: `JELLYFIN_MCP_PATH_MAP: "/movies=/data/movies;/tv=/data/tv"`.
+If you can't mount at Jellyfin's paths, map them instead. For example, with Jellyfin's `/movies` and `/tv` mounted at `/media/movies` and `/media/tv` in the MCP container: `JELLYFIN_MCP_PATH_MAP: "/movies=/media/movies;/tv=/media/tv"`. (Keep media out of `/data`, which holds the server's own state.)
 
 Moves and trashing use plain renames, which don't work across filesystems. So the trash folder (`.jellyfin-mcp-trash`) sits inside each library folder, and a rename never moves a file to a different dataset. The trash folder contains a `.ignore` file, so Jellyfin skips it when scanning.
 
