@@ -41,7 +41,12 @@ Tools under test: the `/connect` page and flow, personal links, and the 28 user-
 ### Test: sign-ins are limited per address
 - **When** I press "Get a Quick Connect code" 11 times within 10 minutes from one address
 - **Then** the 11th fails with "Too many codes requested from this address", and a second device on another network can still get a code
-- **And** behind Caddy, the limit applies per visitor, not to everyone at once (`FORWARDED_ALLOW_IPS` is set)
+- **And** behind Cloudflare, the limit applies per visitor, not to everyone at once (`MCP_CLIENT_IP_HEADER=CF-Connecting-IP`), and sending a made-up `X-Forwarded-For` or `CF-Connecting-IP` doesn't get around it
+
+### Test: Cloudflare Access guards /connect only (Cloudflare deployment)
+- **When** I open `<MCP_PUBLIC_URL>/connect` in a private window, or `POST <MCP_PUBLIC_URL>/connect/start` with curl
+- **Then** Cloudflare asks for an allowed email first (curl gets Cloudflare's login redirect or a 403, not a code)
+- **And** `<MCP_PUBLIC_URL>/health`, `/mcp` and the personal link answer without Cloudflare's login (`/mcp` with 401 from this server)
 
 ### Test: secrets stay out of logs
 - **Then** the server's access log shows requests as `/u/***/mcp`

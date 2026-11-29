@@ -171,6 +171,18 @@ class QuickConnectFlow:
         return 200, {"revoked": True, "user": link.user_name}
 
 
+def client_address(request: Request, header: str = "") -> str:
+    """The visitor's address, for the per-address sign-in limits.
+
+    With MCP_CLIENT_IP_HEADER set (Cloudflare: CF-Connecting-IP), it's read from that header,
+    which the proxy overwrites, so visitors can't fake it. Otherwise it's the connection's
+    address, which uvicorn takes from X-Forwarded-For only for proxies in FORWARDED_ALLOW_IPS.
+    """
+    if header and (value := request.headers.get(header, "").strip()):
+        return value.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
 def register_routes(mcp, flow: QuickConnectFlow) -> None:
     """Add the unauthenticated /connect routes to the FastMCP app."""
 
@@ -180,9 +192,7 @@ def register_routes(mcp, flow: QuickConnectFlow) -> None:
 
     @mcp.custom_route("/connect/start", methods=["POST"])
     async def connect_start(request: Request) -> Response:
-        # Behind a reverse proxy this is the proxy's address unless uvicorn trusts its
-        # X-Forwarded-For (FORWARDED_ALLOW_IPS; compose.users.yaml sets it).
-        code, body = await flow.start(request.client.host if request.client else "")
+        code, body = await flow.start(client_address(request, flow.settings.client_ip_header))
         return JSONResponse(body, status_code=code, headers=_NO_STORE)
 
     @mcp.custom_route("/connect/status", methods=["GET"])

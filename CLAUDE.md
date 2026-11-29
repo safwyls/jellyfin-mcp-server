@@ -67,7 +67,7 @@ User mode (`JELLYFIN_MCP_MODE=user`) serves the server's Jellyfin users over HTT
 - **No admin routes.** Admin-only routes such as `/Library/VirtualFolders` and `/System/Info` fail with a user token. Branch on `jf.user_mode` (see `library.library_folders`, `server_version`).
 - **Filter what Jellyfin shows admins.** Filter results Jellyfin would show an admin user for other people, such as sessions (`sessions.get_sessions`).
 - **Seerr as the caller.** In user mode, `seerr` inside `tools/seerr.py` is a `SeerrAsCaller`: it sends `X-API-User: <caller's Seerr ID>`, so Seerr applies the caller's own permissions, quotas and auto-approve. Without it the API key acts as Seerr's admin and auto-approves everything. Only the account lookups (`caller_seerr_id`, `find_user`) use `admin_seerr`. Don't send `userId` in user mode (Seerr refuses it from non-managers), and still scope results to `caller_seerr_id` as a second check.
-- **Sign-in limits.** `/connect/start` limits each client address (3 waiting codes, 10 starts per 10 minutes). Behind a proxy that needs `FORWARDED_ALLOW_IPS`.
+- **Sign-in limits.** `/connect/start` limits each client address (3 waiting codes, 10 starts per 10 minutes). `connect.client_address` reads the address from `MCP_CLIENT_IP_HEADER` (`CF-Connecting-IP` behind Cloudflare). Otherwise it uses the connection's address, which behind other proxies needs `FORWARDED_ALLOW_IPS`. Don't trust `X-Forwarded-For` from Cloudflare: it appends to what the visitor sent, so the leftmost entry can be faked.
 
 `tests/test_user_mode.py` covers config, links, `/connect`, tool scoping and an HTTP round trip.
 
@@ -171,7 +171,7 @@ Also run the relevant live test specs against the real server to verify correctn
 
 ## Transports
 
-`JELLYFIN_MCP_MODE` (`read-only`, `standard`, `admin`, `user`) selects which tool levels are registered. `MCP_TRANSPORT` selects `stdio` (default) or `http`. The Docker image (`Dockerfile`, `compose.yaml`) runs `http` on port 8000 at `/mcp`. When `MCP_AUTH_TOKEN` is set, HTTP clients must send `Authorization: Bearer <token>`. `GET /health` is unauthenticated. `MCP_TLS_CERT` / `MCP_TLS_KEY` serve HTTPS directly. `compose.users.yaml` runs user mode behind Caddy. User mode requires `http`, an `https://` `MCP_PUBLIC_URL`, and no `MCP_AUTH_TOKEN`. See the README's "Running over the network" and "Sharing with your Jellyfin users" sections.
+`JELLYFIN_MCP_MODE` (`read-only`, `standard`, `admin`, `user`) selects which tool levels are registered. `MCP_TRANSPORT` selects `stdio` (default) or `http`. The Docker image (`Dockerfile`, `compose.yaml`) runs `http` on port 8000 at `/mcp`. When `MCP_AUTH_TOKEN` is set, HTTP clients must send `Authorization: Bearer <token>`. `GET /health` is unauthenticated. `MCP_TLS_CERT` / `MCP_TLS_KEY` serve HTTPS directly. `compose.users.yaml` runs user mode behind a Cloudflare Tunnel (`cloudflared`), with Access protecting only `/connect`. User mode requires `http`, an `https://` `MCP_PUBLIC_URL`, and no `MCP_AUTH_TOKEN`. See the README's "Running over the network" and "Sharing with your Jellyfin users" sections.
 
 ## Authentication
 

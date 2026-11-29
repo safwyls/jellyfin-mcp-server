@@ -1,16 +1,18 @@
-# Jellyfin MCP for your Jellyfin users, over HTTPS.
+# Jellyfin MCP for your Jellyfin users, over HTTPS through a Cloudflare Tunnel.
 #
 # Each person opens https://<MCP_DOMAIN>/connect, signs in with Jellyfin Quick Connect,
 # and gets a personal link to add to their AI assistant. Tools then run as that person,
 # with their own library access. Runs alongside the admin container from compose.yaml.
 #
-#   MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
-#     docker compose -f compose.users.yaml up -d --build
+# Before starting, in the Cloudflare dashboard (see the README, "Sharing with your Jellyfin users"):
+#   1. Create a tunnel and copy its token.
+#   2. Add a public hostname MCP_DOMAIN -> http://jellyfin-mcp-users:8000
+#   3. Protect only the /connect path with an Access application.
 #
-# Caddy gets a Let's Encrypt certificate for MCP_DOMAIN automatically. For that, the
-# domain's DNS must point at this host and ports 80 and 443 must reach it from the internet.
-# Already running a reverse proxy (Nginx Proxy Manager, Traefik, ...)? Delete the caddy
-# service, publish port 8000 instead, and point the proxy at it (see README).
+#   MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
+#   CLOUDFLARE_TUNNEL_TOKEN=eyJ... docker compose -f compose.users.yaml up -d --build
+#
+# Cloudflare handles HTTPS, and the tunnel connects outward, so no ports are opened here.
 
 services:
   jellyfin-mcp-users:
@@ -24,28 +26,26 @@ services:
       JELLYFIN_URL: ${JELLYFIN_URL}
       # The address people use; personal links are built from it.
       MCP_PUBLIC_URL: https://${MCP_DOMAIN}
-      # Take client addresses from Caddy's X-Forwarded-For, for the per-address limit on new
-      # sign-ins. Safe because only Caddy can reach this container (no published ports).
-      FORWARDED_ALLOW_IPS: "*"
+      # Visitors' addresses, for the per-address limit on new sign-ins. Cloudflare sets this
+      # header itself, so visitors can't fake it. Only safe while Cloudflare is the only way in.
+      MCP_CLIENT_IP_HEADER: CF-Connecting-IP
       # Optional: let people request titles through Seerr in their own name.
       # SEERR_URL: "http://192.168.0.3:5055"
       # SEERR_API_KEY: "your-seerr-api-key"
     volumes:
       # Personal links. Keep this: without it everyone has to reconnect after an update.
       - jellyfin-mcp-links:/data
-    # No published ports: Caddy is the only way in.
+    # No published ports: the tunnel is the only way in.
 
-  caddy:
-    image: caddy:2
-    container_name: jellyfin-mcp-caddy
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: jellyfin-mcp-tunnel
     restart: unless-stopped
-    command: caddy reverse-proxy --from ${MCP_DOMAIN} --to jellyfin-mcp-users:8000
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - caddy-data:/data
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - jellyfin-mcp-users
 
 volumes:
   jellyfin-mcp-links:
-  caddy-data:

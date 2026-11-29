@@ -15,11 +15,12 @@ from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.auth_context import auth_context_var
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+from starlette.requests import Request
 from starlette.testclient import TestClient
 
 from jellyfin_mcp.client import JellyfinClient
 from jellyfin_mcp.config import ConfigError
-from jellyfin_mcp.connect import STARTS_PER_CLIENT, QuickConnectFlow
+from jellyfin_mcp.connect import STARTS_PER_CLIENT, QuickConnectFlow, client_address
 from jellyfin_mcp.links import LinkStore, RedactLinkSecrets, secret_from
 from jellyfin_mcp.registry import without_args
 from jellyfin_mcp.server import create_server, http_options
@@ -476,6 +477,30 @@ async def test_new_codes_are_limited_per_address(tmp_path, ujf):
     assert initiate.call_count == STARTS_PER_CLIENT  # refused before asking Jellyfin
     # Other people aren't affected.
     assert (await flow.start("198.51.100.7"))[0] == 200
+
+
+def test_client_address_header_from_the_proxy(tmp_path, ujf):
+    """Behind Cloudflare, limits follow CF-Connecting-IP, which Cloudflare overwrites; a faked
+    X-Forwarded-For changes nothing."""
+    ujf.post("/QuickConnect/Initiate").respond(json={"Secret": "s", "Code": "1"})
+    settings = user_settings(tmp_path, MCP_CLIENT_IP_HEADER="CF-Connecting-IP")
+    assert settings.client_ip_header == "CF-Connecting-IP"
+    app = create_server(settings).http_app(path="/mcp")
+    with TestClient(app) as web:
+        for i in range(STARTS_PER_CLIENT):
+            headers = {"CF-Connecting-IP": "203.0.113.5", "X-Forwarded-For": f"10.0.0.{i}"}
+            assert web.post("/connect/start", headers=headers).status_code == 200
+        assert web.post("/connect/start", headers={"CF-Connecting-IP": "203.0.113.5"}).status_code == 429
+        assert web.post("/connect/start", headers={"CF-Connecting-IP": "198.51.100.7"}).status_code == 200
+
+
+def test_client_address_falls_back_to_the_connection():
+    request = Request({"type": "http", "headers": [], "client": ("192.0.2.1", 5000)})
+    assert client_address(request) == "192.0.2.1"
+    assert client_address(request, "CF-Connecting-IP") == "192.0.2.1"  # header missing
+    with_header = Request({"type": "http", "headers": [(b"x-real-ip", b"198.51.100.7, 10.0.0.1")],
+                           "client": ("192.0.2.1", 5000)})
+    assert client_address(with_header, "X-Real-IP") == "198.51.100.7"
 
 
 def test_unknown_or_expired_sign_in(ujf, web):

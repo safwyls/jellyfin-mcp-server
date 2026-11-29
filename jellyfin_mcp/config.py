@@ -51,6 +51,9 @@ class Settings:
     # and where personal links are stored.
     public_url: str = ""
     data_dir: str = "data"
+    # Request header that carries the visitor's address, set by a proxy that overwrites it
+    # (Cloudflare: CF-Connecting-IP). Empty = the connection's address (see FORWARDED_ALLOW_IPS).
+    client_ip_header: str = ""
     # Serve HTTPS directly with this certificate and key (PEM files); empty = plain HTTP.
     tls_cert: str = ""
     tls_key: str = ""
@@ -187,6 +190,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         auth_token=auth_token,
         public_url=public_url,
         data_dir=env.get("JELLYFIN_MCP_DATA_DIR", "data").strip() or "data",
+        client_ip_header=env.get("MCP_CLIENT_IP_HEADER", "").strip(),
         tls_cert=tls_cert,
         tls_key=tls_key,
     )

@@ -205,6 +205,7 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 | `MCP_TLS_CERT` / `MCP_TLS_KEY` | *(empty)* | PEM certificate and key files; set both to serve HTTPS directly (see [HTTPS](#https)) |
 | `MCP_PUBLIC_URL` | *(empty)* | `user` mode only: the `https://` address people reach the server at, e.g. `https://mcp.example.com` |
 | `JELLYFIN_MCP_DATA_DIR` | `data` (`/data` in Docker) | `user` mode only: where personal links are stored |
+| `MCP_CLIENT_IP_HEADER` | *(empty)* | `user` mode: header that carries each visitor's address, set by your proxy, e.g. `CF-Connecting-IP` behind Cloudflare. Used for the sign-in limits on `/connect`. |
 | `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
 | `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Optional: enables the Radarr tools. Use the URL as reached from the container, including any URL base, e.g. `http://192.168.0.3:7878`. |
 | `SONARR_URL` / `SONARR_API_KEY` | *(empty)* | Optional: enables the Sonarr tools, e.g. `http://192.168.0.3:8989`. |
@@ -219,7 +220,7 @@ In `standard` mode the tools can delete playlists and collections, rewrite metad
 ### HTTPS
 
 There are two ways to serve HTTPS:
-- **Reverse proxy (recommended for the internet).** Caddy, Traefik or Nginx Proxy Manager in front of port 8000 terminates TLS and renews certificates. `compose.users.yaml` includes a Caddy service that gets a Let's Encrypt certificate automatically.
+- **Proxy or tunnel (recommended for the internet).** A Cloudflare Tunnel, Caddy, Traefik or Nginx Proxy Manager in front of port 8000 terminates TLS and renews certificates. `compose.users.yaml` runs a Cloudflare Tunnel, so no ports need to be opened.
 - **Directly.** Mount a certificate and key into the container and set `MCP_TLS_CERT` and `MCP_TLS_KEY` to their paths. The server then speaks HTTPS on `MCP_PORT`, and the health check follows. You renew the certificate yourself and restart the container to load a new one.
 
 Either way, clients connect to `https://…/mcp`.
@@ -344,21 +345,30 @@ With Seerr configured, they can also search, request titles in their own name, a
 - Quick Connect enabled in Jellyfin (**Dashboard → General → Quick Connect**).
 - A domain with HTTPS. The server refuses to start in `user` mode unless `MCP_PUBLIC_URL` starts with `https://`, because the links work like passwords.
 
-**Deploying with the included Caddy proxy:**
+**Deploying with a Cloudflare Tunnel (`compose.users.yaml`):** Cloudflare handles HTTPS, and the tunnel connects outward from your network, so you don't open any ports. Your domain needs to be on Cloudflare.
 
-```bash
-MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
-  docker compose -f compose.users.yaml up -d --build
-```
+1. **Create the tunnel.** In the Cloudflare dashboard, go to **Zero Trust → Networks → Tunnels**, create a tunnel, and copy its token.
+2. **Add a public hostname** to the tunnel: your domain (e.g. `mcp.example.com`) → service `HTTP`, URL `jellyfin-mcp-users:8000`.
+3. **Put Access on `/connect` only.** Go to **Zero Trust → Access → Applications** and add a self-hosted application for your domain with the path `connect`. Give it an Allow policy listing your users' email addresses, and turn on the one-time PIN login method, so people get a code by email. Then only your people can start a Quick Connect sign-in, which stops strangers from getting codes to trick your users with. Don't protect the whole domain: assistants call `/u/…` and `/mcp` directly, and the link secret already guards those.
+4. **Start it:**
+   ```bash
+   MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
+   CLOUDFLARE_TUNNEL_TOKEN=eyJ... docker compose -f compose.users.yaml up -d --build
+   ```
+5. **Check it.** Open `https://mcp.example.com/connect` in a private window. Cloudflare should ask for your email first. `https://mcp.example.com/health` should return `{"status":"ok"}` without asking.
 
-The domain's DNS must point at the host, and ports 80 and 443 must reach it, so Caddy can get a certificate.
+Things to know with Cloudflare:
+- **Visitors' addresses.** Cloudflare puts each visitor's address in the `CF-Connecting-IP` header and overwrites any value the visitor sends. The compose file sets `MCP_CLIENT_IP_HEADER: CF-Connecting-IP`, so `/connect` limits sign-ins per visitor: at most 3 waiting codes and 10 new codes per 10 minutes from one address. That header is only trustworthy when Cloudflare is the only way in. If you also publish the container's port, anyone who reaches that port can fake it.
+- **Bot protection.** Claude's connectors call your server from Anthropic's servers. If they fail to connect, check **Security → Events** for blocked requests, and skip Bot Fight Mode or WAF challenges for `/u/` and `/mcp`.
+- **Link secrets pass through Cloudflare,** because it terminates HTTPS.
+- **On TrueNAS,** run this server as a second custom app with `JELLYFIN_MCP_MODE: user`, `JELLYFIN_URL`, `MCP_PUBLIC_URL`, `MCP_CLIENT_IP_HEADER` and a dataset mounted at `/data`. Point a cloudflared app or container at it. Don't port-forward it.
 
-**With your own reverse proxy:** remove the `caddy` service, publish the MCP container's port 8000, and proxy your domain to it. Streamable HTTP needs response buffering off, which Caddy and Traefik do by default; in Nginx Proxy Manager add `proxy_buffering off;`. Set `FORWARDED_ALLOW_IPS` on the MCP container to the proxy's address (or `*` if only the proxy can reach it), so the server sees each visitor's address. `/connect` uses that address to limit sign-ins: at most 3 waiting codes and 10 new codes per 10 minutes from one address. Without it, every visitor shares the proxy's address and the limit. On TrueNAS, install it as a second custom app with `JELLYFIN_MCP_MODE: user`, `JELLYFIN_URL`, `MCP_PUBLIC_URL` and a dataset mounted at `/data`.
+**With your own reverse proxy instead:** replace the `cloudflared` service with your proxy, publish the MCP container's port 8000, and proxy your domain to it. Streamable HTTP needs response buffering off, which Caddy and Traefik do by default; in Nginx Proxy Manager add `proxy_buffering off;`. Remove `MCP_CLIENT_IP_HEADER`, and instead set `FORWARDED_ALLOW_IPS` to the proxy's address (or `*` if only the proxy can reach the container). uvicorn then takes each visitor's address from `X-Forwarded-For`. Only do this if your proxy replaces any `X-Forwarded-For` a visitor sends, as Caddy does by default; otherwise visitors can fake their address. Without either setting, every visitor shares the proxy's address and the same limit.
 
 **Looking after links:**
 - **Storage.** Links are stored in `/data/links.json`. Keep that volume; without it everyone has to reconnect after an update. The file holds only a hash of each link's secret, so it can't be turned back into working links. It does hold each person's Jellyfin token, so keep it private.
 - **Turning a link off.** The person can paste the link into the form at the bottom of `/connect`. An admin can delete the "Jellyfin MCP link" device in Jellyfin's dashboard; the server then drops the link the next time it's used.
-- **Logs.** The server's own access log hides link secrets. If your reverse proxy writes access logs, turn them off or scrub `/u/` paths, because the secret is part of the URL.
+- **Logs.** The server's own access log hides link secrets. If your proxy writes access logs, turn them off or scrub `/u/` paths, because the secret is part of the URL.
 
 ## Connecting a client
 
