@@ -205,6 +205,7 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 | `MCP_TLS_CERT` / `MCP_TLS_KEY` | *(empty)* | PEM certificate and key files; set both to serve HTTPS directly (see [HTTPS](#https)) |
 | `MCP_PUBLIC_URL` | *(empty)* | `user` mode only: the `https://` address people reach the server at, e.g. `https://mcp.example.com` |
 | `JELLYFIN_MCP_DATA_DIR` | `data` (`/data` in Docker) | `user` mode only: where personal links are stored |
+| `MCP_CF_ACCESS_TEAM` / `MCP_CF_ACCESS_AUD` | *(empty)* | Not `user` mode: also accept requests Cloudflare Access signed in, for Claude's web and mobile apps. Your team domain and the Access application's AUD tag (see [Cloudflare Access](#admin-access-from-claude-on-the-web-and-phone-cloudflare-access)). |
 | `MCP_CLIENT_IP_HEADER` | *(empty)* | `user` mode: header that carries each visitor's address, set by your proxy, e.g. `CF-Connecting-IP` behind Cloudflare. Used for the sign-in limits on `/connect`. |
 | `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
 | `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Optional: enables the Radarr tools. Use the URL as reached from the container, including any URL base, e.g. `http://192.168.0.3:7878`. |
@@ -215,7 +216,7 @@ Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<h
 
 `GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
 
-In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or [HTTPS](#https). Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look. To give other people access, don't share the token: run a second container in [`user` mode](#sharing-with-your-jellyfin-users-user-mode). To use your own admin server from Claude's web or mobile app, put a [Cloudflare MCP portal](#admin-access-from-claude-on-the-web-and-phone-cloudflare-mcp-portal) in front of it instead of exposing it.
+In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or [HTTPS](#https). Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look. To give other people access, don't share the token: run a second container in [`user` mode](#sharing-with-your-jellyfin-users-user-mode). To use your own admin server from Claude's web or mobile app, put it behind [Cloudflare Access](#admin-access-from-claude-on-the-web-and-phone-cloudflare-access) instead of exposing it.
 
 ### HTTPS
 
@@ -225,27 +226,28 @@ There are two ways to serve HTTPS:
 
 Either way, clients connect to `https://…/mcp`.
 
-### Admin access from Claude on the web and phone (Cloudflare MCP portal)
+### Admin access from Claude on the web and phone (Cloudflare Access)
 
-Claude's web, desktop and mobile apps add servers as custom connectors, which sign in with OAuth and can't send `MCP_AUTH_TOKEN`. A [Cloudflare MCP server portal](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/) bridges the gap. Claude signs in to the portal through Cloudflare Access. The portal then calls your admin container over a Cloudflare Tunnel, sending `MCP_AUTH_TOKEN`. The container never gets a public address, and this server needs no changes.
+Claude's web, desktop and mobile apps add servers as custom connectors. Those sign in with OAuth and can't send `MCP_AUTH_TOKEN`. Put the server behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/secure-mcp-servers/) with managed OAuth: Claude signs in through Access, and Access forwards each request with a JWT it signed (`Cf-Access-Jwt-Assertion`). Set `MCP_CF_ACCESS_TEAM` and `MCP_CF_ACCESS_AUD` and the server accepts that JWT. It checks the signature against your team's public keys (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`), the issuer, and that it was issued for this application. A forged header gets a 401.
 
-1. **Reach the container privately.** In your Cloudflare Tunnel (the one from [user mode](#sharing-with-your-jellyfin-users-user-mode) works), add a private network route to the admin container, for example `192.168.0.3/32`. Don't give it a public hostname. Keep `MCP_AUTH_TOKEN` set; it's the portal's credential, and it guards the container on your LAN.
-2. **Add the MCP server.** Go to **Zero Trust → Access → AI controls → MCP servers → Add an MCP server**:
-   - **ID:** something without underscores, e.g. `jellyfin`. The portal names each tool `<id>_<tool>`, e.g. `jellyfin_scan_library`, and splits on the first underscore.
-   - **URL:** the container's private address, e.g. `http://192.168.0.3:8000/mcp`.
-   - **Routing:** turn on **Route traffic through Cloudflare Gateway**, so the portal reaches it through the tunnel.
-   - **Authentication:** bearer, with your `MCP_AUTH_TOKEN`. If the dashboard doesn't offer bearer auth, set it through Cloudflare's API or Terraform (`auth_type: "bearer"`, with the token in `auth_credentials`).
-   
-   Cloudflare then connects and lists the tools; the server shows **Ready**.
-3. **Create the portal.** Go to **AI controls → MCP server portals**. Give it its own hostname, e.g. `jf-admin.example.com`, and add the `jellyfin` server. In the portal's Access policy, allow only your own email, and set any login requirements here, such as two-factor. Cloudflare's docs note that requirements set on the server itself (two-factor, purpose justification, temporary access) aren't applied to calls through a portal. If Claude's sign-in fails with a redirect error, add `https://claude.ai/api/mcp/auth_callback` to the portal's allowed redirect URIs.
-4. **Choose the remote tools.** In the portal, turn off anything you don't want reachable from your phone, such as `restart_server`, the file tools, and the Radarr/Sonarr delete, rename and import tools. Your LAN connection keeps them all.
-5. **Add the connector.** In Claude, go to **Settings → Connectors → Add custom connector** and enter `https://jf-admin.example.com/mcp`. Claude opens Cloudflare's login; sign in with the account the policy allows.
+1. **Give the server a hostname.** In your Cloudflare Tunnel, add a public hostname such as `jf-admin.example.com`, pointing at the container, for example `http://192.168.0.3:8000`.
+2. **Protect the whole hostname with Access.** Go to **Zero Trust → Access → Applications → Add an application → Self-hosted**:
+   - Use the hostname from step 1, with no path.
+   - Add an **Allow** policy for your own email only. Add any login requirements you want here, such as two-factor.
+   - Turn on **managed OAuth**, so Claude's connector can sign in.
+   - If Claude's sign-in later fails with a redirect error, add `https://claude.ai/api/mcp/auth_callback` to the application's allowed redirect URIs.
+3. **Tell the server about it:**
+   ```yaml
+   MCP_CF_ACCESS_TEAM: myteam.cloudflareaccess.com   # Zero Trust → Settings → team domain
+   MCP_CF_ACCESS_AUD: 4799bc36…                      # the application's "Application Audience (AUD) Tag"
+   ```
+   Keep `MCP_AUTH_TOKEN` too: Claude Code on your LAN keeps using it, and it guards the container's LAN port. The log shows `Accepting Cloudflare Access sign-ins from myteam.cloudflareaccess.com and MCP_AUTH_TOKEN` at startup. It also shows `Cloudflare Access sign-in: <email>` the first time each person connects.
+4. **Add the connector.** In Claude, go to **Settings → Connectors → Add custom connector** and enter `https://jf-admin.example.com/mcp`. Claude opens Cloudflare's login; sign in with the email the policy allows.
 
 Things to know:
-- **Keep the container private.** Cloudflare warns that anyone who can reach an MCP server's own address bypasses the portal's policies. No public hostname and no port forward; `MCP_AUTH_TOKEN` is the last line of defense on your LAN.
-- **Server instructions.** This server's instructions to the model (for example, request new titles through Seerr rather than adding them to Radarr/Sonarr) may not reach Claude through the portal. The `radarr_add_movie` / `sonarr_add_series` descriptions repeat that rule, so it still applies.
-- **Plan and limits.** Portals are generally available to all Cloudflare customers. Check your Zero Trust plan's limits in Cloudflare's docs, including how long a tool call may run.
-- **Claude Code on your LAN** keeps connecting to the container directly with `MCP_AUTH_TOKEN`, as before.
+- **Who gets in is decided in Access.** Anyone your Access policy allows gets the full tool set of this server's mode. To offer a smaller set over the web, point the hostname at a second container in `standard` mode instead, and keep `admin` on your LAN.
+- **Don't use the same Access application on another hostname.** The AUD tag ties the JWT to this application. A JWT that Access issued for one of your other apps is refused.
+- **To switch individual tools off for web use,** use a [Cloudflare MCP server portal](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/) instead of this setup. It needs more setup, including an API call, because its dashboard only adds OAuth servers. It also prefixes every tool name with the server's ID.
 
 ### Any Docker host
 

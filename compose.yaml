@@ -25,6 +25,9 @@ services:
       # JELLYFIN_VERIFY_SSL: "false"   # only for https Jellyfin with a self-signed cert
       # MCP_PORT: "8000"
       # MCP_PATH: "/mcp"
+      # Claude's web/mobile apps through Cloudflare Access (see README):
+      # MCP_CF_ACCESS_TEAM: "myteam.cloudflareaccess.com"
+      # MCP_CF_ACCESS_AUD: "your-access-application-aud-tag"
       # Radarr / Sonarr / Seerr tools (optional; set both lines of a service):
       # RADARR_URL: "http://192.168.0.3:7878"
       # RADARR_API_KEY: "your-radarr-api-key"

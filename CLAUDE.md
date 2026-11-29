@@ -17,6 +17,7 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 - `jellyfin_mcp/registry.py` — `ToolRegistrar`. Register tools with `@tool("read" | "write" | "admin", destructive=..., idempotent=..., read_only=..., user_safe=...)`. The level decides which modes include the tool and sets its MCP annotations. Admin tools that only read pass `read_only=True`. `user_safe=True` adds the tool to user mode (see below).
 - `jellyfin_mcp/links.py` — user mode's personal links: `LinkStore` (`<data_dir>/links.json`), `LinkVerifier`, `/u/<secret>/mcp` path handling, log redaction
 - `jellyfin_mcp/connect.py` — the `/connect` page and its Quick Connect flow
+- `jellyfin_mcp/cf_access.py` — optional Cloudflare Access sign-in (`ServerAuth`: `MCP_AUTH_TOKEN` and/or Access's signed JWT)
 - `jellyfin_mcp/healthcheck.py` — the Docker `HEALTHCHECK` (follows `MCP_TLS_CERT`)
 - `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
 - `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
@@ -175,4 +176,9 @@ Also run the relevant live test specs against the real server to verify correctn
 
 ## Authentication
 
-This server uses API key authentication (not user tokens). The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists. User mode is the exception: it uses each caller's own Quick Connect token and has no API key.
+MCP clients authenticate with `MCP_AUTH_TOKEN`, with Cloudflare Access, or (user mode) with personal links.
+- **Cloudflare Access.** `MCP_CF_ACCESS_TEAM` / `MCP_CF_ACCESS_AUD` add `cf_access.ServerAuth`. It moves Access's `Cf-Access-Jwt-Assertion` header into `Authorization`, then verifies it with FastMCP's `JWTVerifier`: the team's JWKS at `/cdn-cgi/access/certs`, the issuer, and the AUD tag. The static token still works alongside.
+- **Why.** This lets Claude's web and mobile connectors reach the admin server behind an Access application with managed OAuth, with no MCP portal.
+- **Tests.** `tests/test_cf_access.py` signs test JWTs.
+
+Jellyfin itself is called with the API key, not user tokens. The `JELLYFIN_USERNAME` is resolved to a user ID on first use via the `/Users` endpoint, which is needed for user-scoped operations like playlists. User mode is the exception: it uses each caller's own Quick Connect token and has no API key.
