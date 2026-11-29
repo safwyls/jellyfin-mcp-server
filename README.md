@@ -2,7 +2,11 @@
 
 An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server, with optional Radarr, Sonarr and Seerr tools. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4. It runs locally over stdio, or as a Docker container that serves MCP over HTTP, for you on your LAN and, in `user` mode, for your Jellyfin users over HTTPS.
 
-A fork of [AlphaGit/jellyfin-mcp-server](https://github.com/AlphaGit/jellyfin-mcp-server), adding the Docker deployment, access modes, user mode, and the tools beyond the original sixteen. [docs/architecture.html](docs/architecture.html) is an interactive diagram of how the pieces fit together. Open it in a browser: GitHub only shows its source.
+A fork of [AlphaGit/jellyfin-mcp-server](https://github.com/AlphaGit/jellyfin-mcp-server), adding the Docker deployment, access modes, user mode, and the tools beyond the original sixteen.
+
+![Architecture: Claude's apps reach the user-mode and admin servers through Cloudflare (Access and a tunnel), and Claude Code reaches the admin server on the LAN. The user-mode server calls Jellyfin with each caller's token and Seerr as the caller. The admin server calls Jellyfin with the API key, Radarr/Sonarr, and the media folders.](docs/architecture.svg)
+
+For an interactive version, with guided views and links to the source of each part, open [docs/architecture.html](docs/architecture.html) in a browser. GitHub only shows its source.
 
 ## What it can do
 

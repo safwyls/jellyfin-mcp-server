@@ -21,6 +21,7 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 - `jellyfin_mcp/healthcheck.py` — the Docker `HEALTHCHECK` (follows `MCP_TLS_CERT`)
 - `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
 - `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
+- `docs/architecture.json` → `docs/architecture.html` (Archify, showcase quality) and `docs/architecture.svg` (the viewer's **Export → SVG**, embedded in the README). After changing the JSON, re-deliver the HTML and re-export the SVG, so the two match.
 
 Built on FastMCP 4 (MCP Python SDK v2). Use the SDK's snake_case field names (`read_only_hint`, `structured_content`, ...), not the old camelCase ones. CI runs with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`. Raise expected failures with `client.tool_error(...)`: it logs the reason once, which FastMCP 4's own error log line leaves out.
 
