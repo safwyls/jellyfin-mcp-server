@@ -1,255 +1,108 @@
 # Jellyfin MCP Server
 
-An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4 and designed for use with [Claude Code](https://code.claude.com/docs/en/overview), but compatible with any MCP client. It runs locally over stdio or as a Docker container that serves MCP over HTTP (see [Running over the network](#running-over-the-network-docker--truenas)).
+An [MCP](https://modelcontextprotocol.io/) server that lets AI assistants manage a [Jellyfin](https://jellyfin.org/) media server, with optional Radarr, Sonarr and Seerr tools. Built with [FastMCP](https://github.com/PrefectHQ/fastmcp) 4. It runs locally over stdio, or as a Docker container that serves MCP over HTTP, for you on your LAN and, in `user` mode, for your Jellyfin users over HTTPS.
 
-This is a fork of [AlphaGit/jellyfin-mcp-server](https://github.com/AlphaGit/jellyfin-mcp-server). It adds the Docker/HTTP deployment, access modes, and the tools beyond the original sixteen.
+A fork of [AlphaGit/jellyfin-mcp-server](https://github.com/AlphaGit/jellyfin-mcp-server), adding the Docker deployment, access modes, user mode, and the tools beyond the original sixteen. [docs/architecture.html](docs/architecture.html) is an interactive diagram of how the pieces fit together. Open it in a browser: GitHub only shows its source.
 
-## Capabilities
+## What it can do
 
-### Library Management
-- **List libraries** — enumerate all configured libraries (Movies, Music, Shows, Books, etc.)
-- **Scan libraries** — trigger a full rescan or rescan a specific library
-- **Library stats** — item totals by type, plus per-library counts
+| Area | Tools |
+|------|-------|
+| Libraries | List libraries, rescan all or one, item counts per type and library |
+| Search and browse | Keyword search; browse by genre, person, studio, year, rating, watched or favorite; item details with streams and watch state; recently added; similar items; continue watching; find by quality ("4K movies", "1080p without HEVC", "no English subtitles") |
+| TV shows | Next up, upcoming episodes, seasons and episodes with missing-episode markers |
+| Watch state | Played, favorite, like or dislike for up to 200 items at once, or a whole season or series in one call |
+| Playlists and collections | Create, rename, reorder, add and remove items, delete, instant mixes. Deleting checks the item really is a playlist or collection, and collections never touch media. |
+| Metadata | Audit a library (unidentified items, missing overviews, posters or genres, duplicates, missing episodes), fix a wrong match, edit fields (locked so refreshes don't undo them), refresh, set artwork from a URL |
+| Subtitles | Search and download (needs a subtitle plugin such as OpenSubtitles) |
+| Playback | Who's watching what, play or queue on a device, pause, seek, volume, on-screen messages. Devices can be named ("pause the Living Room TV"). |
+| Server | Scheduled tasks (list, run now), server status and activity log |
+| Admin *(admin mode)* | Server logs, plugins and updates, users and devices, restart (refuses while someone is watching unless forced) |
+| Files *(admin mode)* | Inspect an item's files, rename to Jellyfin's naming, merge or split versions, move a duplicate to the trash, restore from the trash |
+| Radarr / Sonarr *(optional)* | Look up and add, list by state (missing, below cutoff…), missing episodes, search now, change profile or monitoring, queue and calendar. In admin mode: rename, delete, manual import of stuck downloads, queue removal. |
+| Seerr *(optional)* | Search, request (seasons, 4K, on behalf of a user), approve or decline, "is my request ready yet?" from approval through the download queue to Jellyfin, issues |
 
-### Search & Browse
-- **Search media** — find items by keyword with optional type filtering (Audio, MusicAlbum, MusicArtist, Movie, Series, Episode, Book)
-- **Browse library** — paginated browsing with filters for genre, person, studio, year, minimum rating, watched/unwatched and favorites, plus sorting (name, date added, date played, rating, year, random, etc.). Results include watch state.
-- **Get item details** — full metadata for any item, including genres, tags, people, file path, bitrate, video/audio/subtitle streams, provider IDs, and watch state
-- **Get recent items** — recently added content, sorted newest first
-- **Find similar items** — discover related content based on a given item
-- **Continue watching** — items started but not finished, with progress
-- **Genres and people** — list genre names, and find actors and directors by name to filter browsing
-- **Find media by quality** — filter by resolution, codec, HDR, audio channels, audio language, or subtitle language, e.g. "4K movies", "non-HEVC 1080p", or "movies without English subtitles"
+Notes:
+- **Per-user tools act as `JELLYFIN_USERNAME`** by default. Pass `user` to act on another account.
+- **Destructive tools are marked as such** with MCP hints, so clients such as Claude Code can ask before running them.
+- **File tools are careful.**
+  - **Dry runs.** They're dry runs by default.
+  - **Limits.** They stay inside the library folders (symlinks resolved), never overwrite, and undo completed steps if one fails.
+  - **No deletion.** They never delete: duplicates go to a `.jellyfin-mcp-trash` folder in the same library, which Jellyfin skips.
+  - **Radarr/Sonarr files.** They refuse files that Radarr or Sonarr tracks and point to that app's tool. If a configured app can't be reached, they refuse too.
+- **Radarr and Sonarr tools accept Jellyfin item IDs**, as well as their own and TMDb/TVDb IDs. Their rename, delete and queue tools are dry runs by default, and deleting keeps files unless you pass `delete_files=true`.
+- **With Seerr and Radarr/Sonarr both configured, new titles go through Seerr.** The model is told to use `seerr_request`, so Seerr's approvals and quotas apply. The direct add tools (`radarr_add_movie`, `sonarr_add_series`) move to admin mode.
 
-### TV Shows
-- **Next up** — the next episode to watch for each show, or for one show
-- **Upcoming episodes** — episodes with a future air date
-- **Seasons and episodes** — walk a series season by season, with watch state and missing-episode markers
+## Access modes
 
-### Watch State and Favorites
-- **Set user data** — mark items played or unplayed, add or remove favorites, and like or dislike items. Takes up to 200 IDs per call. A Series or Season ID applies to all of its episodes, so "mark season 2 watched" is one call.
+`JELLYFIN_MCP_MODE` decides which tools exist. Tools outside the mode are never registered, so clients can't see or call them.
 
-Per-user tools default to `JELLYFIN_USERNAME`. Pass `user` to read or change another account's watch state.
+| Mode | What's included | Tools |
+|------|-----------------|-------|
+| `read-only` | Only tools that read | 25 |
+| `standard` *(default)* | Plus scans and tasks, watch state, playlists and collections, metadata, artwork, subtitles, playback control | 45 |
+| `admin` | Plus the admin and file tools | 55 |
+| `user` | For [your Jellyfin users](#sharing-with-your-jellyfin-users-user-mode): each person connects with their own link, and tools act only on their account | 28 |
 
-### Playlist Management
-- **List, create, rename, and delete playlists**. Delete checks the item really is a playlist first.
-- **Modify playlists** — add and remove items in a single operation, or move an entry to a new position
-- **Inspect playlist contents** — includes playlist-item IDs needed for removal and reordering
-- **Instant mix** — Jellyfin's auto-generated mix from a song, album, artist, genre or playlist, ready to save as a playlist
+Configured services add tools:
 
-### Collections
-- **Create, modify, and delete collections** (Jellyfin "BoxSets"), e.g. "make a Marvel collection". Removing items or deleting a collection never touches the media. List collections with `browse_library(media_type="BoxSet")`, and a collection's contents with `browse_library(library_id=<collection id>)`.
+| Service | `read-only` | `standard` | `admin` | `user` |
+|---------|-------------|------------|---------|--------|
+| Radarr | +5 | +8 | +12 | none |
+| Sonarr | +6 | +9 | +13 | none |
+| Seerr | +4 | +7 | +7 | +4 |
 
-### Metadata Maintenance
-- **Find metadata problems** — audits a library for unidentified items (no provider IDs), missing overviews, posters or genres, duplicates (same provider ID, or same name and year), and missing episodes
-- **Fix a wrong match** — search TMDB, TVDB, MusicBrainz and other providers for what an item really is, then apply the right match. Works for movies, series, albums, artists, music videos, collections, books and people.
-- **Edit metadata** — change title, sort name, original title, overview, year, genres, tags, age rating or community rating. Edited fields are locked by default so refreshes don't undo them, and you can lock the whole item. Each edit re-reads the item afterwards and reports any field that changed without being asked.
-- **Refresh metadata** — for an item, series or library: scan for file changes, fill in missing metadata, or replace everything
-- **Set artwork** — list the posters, backdrops, logos and other images that providers offer for an item, or set any of them from an image URL. Useful for hand-made collections ("Christmas Movies") that no provider has artwork for. Jellyfin downloads the image itself, so the URL must be a direct image link the server can reach. A new image replaces the current one of that type; backdrops are added alongside existing ones.
+With Seerr and either Radarr or Sonarr configured, that app's add tool moves from `standard` to `admin`.
 
-### Subtitles
-- **Search and download subtitles** for a movie or episode, by language, with exact-file matches ranked first. Needs a subtitle provider plugin such as OpenSubtitles installed in Jellyfin.
+## Quick start (local)
 
-### Playback and Devices
-- **List sessions** — who is watching what on which device, with position, progress, paused state, volume, queue length, and whether the device accepts remote control
-- **Play on a device** — play items now, queue them next or last, shuffle, or start an instant mix, optionally from a start position
-- **Control playback** — pause, resume, stop, next, previous, seek, and volume up, down, mute, unmute or set. Volume needs a client that supports it, usually TV and mobile apps.
-- **Send a message** — show a message on a device's screen
-
-Devices can be named instead of using session IDs ("pause the Living Room TV"). An ambiguous name returns the matching sessions to choose from. Only clients with remote control enabled can be controlled.
-
-### Scheduled Tasks
-- **List scheduled tasks** — see all tasks with their current state and progress percentage
-- **Run tasks on demand** — trigger any scheduled task immediately (library scans, lyrics downloads, etc.)
-
-### Server Monitoring
-- **Server status** — version info, active sessions (with IDs and now-playing), scheduled task states, and recent activity log — all in a single configurable call
-
-### Administration (admin mode only)
-Only registered when `JELLYFIN_MCP_MODE=admin`.
-- **Read server logs** — the end of the newest (or a chosen) log, filtered by minimum level or text, with stack traces kept with their entry. The log is read line by line, so a large log doesn't use much memory.
-- **Plugins** — installed plugins with version and status, and which ones have an update compatible with your server version
-- **Users and devices** — accounts (admin, disabled, remote access, last login) and registered devices (read-only)
-- **Restart server** — refuses while anyone is playing something, unless forced
-
-### File Management (admin mode only)
-Fixes duplicates and messy filenames on disk. These tools need Jellyfin's media folders mounted into the MCP container with write access (see [Mounting media for the file tools](#mounting-media-for-the-file-tools)).
-- **Inspect files** — the files behind an item, in Jellyfin and in the container: the main video, its subtitles, `.nfo` files, images and extras, any other videos in the folder, merged versions, and the name Jellyfin's naming guide suggests
-- **Rename to Jellyfin's naming** — `Title (Year)` for movies (optionally with `[imdbid-…]` so Jellyfin always identifies it) and `Series S01E02 - Title` for episodes. Subtitles, `.nfo` files, images and extras are renamed too. A movie's own folder is renamed with it; a movie sharing a folder with other videos is moved into a folder of its own.
-- **Merge or split versions** — group duplicate copies (say 1080p and 4K) into one movie with several versions, without touching any files, or split them apart again
-- **Trash a duplicate** — move one copy's files into a `.jellyfin-mcp-trash` folder in the same library, keeping the other copy. It refuses unless the two really are duplicates (same IMDb, TMDb or TVDb ID, or same title and year, or the same episode) and the kept copy's file is present.
-- **Restore from the trash** — list what's in the trash, with sizes, and put any entry back. Nothing is ever deleted permanently: empty the trash folder by hand once you're sure.
-
-Safety rules for every file tool:
-- Changes are a **dry run by default**. They return the planned moves, and only run when called again with `dry_run=false`.
-- They only touch paths inside Jellyfin's library folders, with symlinks resolved first. They never overwrite an existing file, and never copy between filesystems.
-- If any step fails, the completed steps are undone.
-- After a change, Jellyfin is told which paths changed. Renamed files may show up in Jellyfin as new items, so a rename returns the item's earlier watch state, to restore with `set_user_data`.
-
-### Radarr and Sonarr (optional)
-These tools appear only when you set the service's URL and API key (see [Connecting Radarr and Sonarr](#connecting-radarr-and-sonarr)). Every tool that acts on one movie or series accepts a Radarr or Sonarr ID, a TMDb or TVDb ID, or a **Jellyfin item ID**. A Jellyfin ID is matched through its provider IDs, so the model can go straight from a Jellyfin result to Radarr or Sonarr.
-- **Look up and add:** find a movie or series to add (`radarr_lookup_movie`, `sonarr_lookup_series`), see the quality profiles and root folders on offer (`radarr_options`, `sonarr_options`), then add it (`radarr_add_movie`, `sonarr_add_series`). Adding can start a search right away. If Seerr is also configured, new titles go through Seerr instead and these two add tools become admin-only (see [Seerr](#seerr-optional)).
-- **What's in each app:** list movies and series, filtered by missing, downloaded, monitored or below their quality cutoff, or by ended or incomplete for series. Inspect one item's profile, path, file quality and media info.
-- **Missing episodes:** monitored episodes that have aired but have no file, for one series or season, or across Sonarr (`sonarr_missing_episodes`).
-- **Search now:** `radarr_search_movie`; `sonarr_search` for a whole series, a season, or specific episodes. A Jellyfin episode ID searches just that episode.
-- **Change settings:** quality profile, monitoring, or minimum availability. For series, monitoring can also be set per season. For example, move a 1080p movie to a 4K profile and search for the upgrade.
-- **Activity:** the download queue (progress, ETA, warnings) and the release calendar. Each queue entry has an `id` and `download_id`, and imports that are stuck also show their `output_path` and the reason.
-- **Admin mode only:** rename files through Radarr or Sonarr (`radarr_rename_movie`, `sonarr_rename_series`), so they keep tracking them, and remove items from either app (`radarr_delete_movie`, `sonarr_delete_series`). Each of these is a dry run by default. Deleting keeps the files unless you pass `delete_files=true`.
-- **Unstick the queue (admin mode only, dry run by default):**
-  - **Manual import** (`radarr_manual_import`, `sonarr_manual_import`) a finished download the app couldn't import itself, by queue ID, download ID or folder. The dry run shows the app's own import preview: each file, what it matched, and any rejections. Pass a movie or series (or a Jellyfin ID) to re-match files that were matched wrongly or not at all, which helps with season packs. Files with a permanent rejection, such as "not an upgrade", which would replace an existing file, are skipped unless you pass `force=true`.
-  - **Remove queue entries** (`radarr_remove_from_queue`, `sonarr_remove_from_queue`), optionally blocklisting the release and choosing whether to search for another. The download stays in the download client unless you pass `remove_from_client=true`, which deletes it and its data.
-
-The file tools hand over to Radarr and Sonarr:
-- **Tracked files are refused.** `rename_item_files` and `trash_duplicate` refuse a file that Radarr or Sonarr tracks, and point to the Radarr or Sonarr tool to use instead. Renaming a tracked file behind their back would leave them reporting it missing.
-- **They fail closed.** If a configured app can't be reached, the file tools refuse rather than guess.
-
-### Seerr (optional)
-These tools appear only when you set `SEERR_URL` and `SEERR_API_KEY` (see [Connecting Seerr](#connecting-seerr)).
-- **Search** — find movies and shows, with whether each is already available or requested (`seerr_search`)
-- **Requests** — list requests, by default those waiting for approval. Filter by status, type or requesting user (`seerr_list_requests`). Approve or decline one (`seerr_decide_request`).
-- **Request something** — a movie, or a show (all seasons or chosen ones), optionally in 4K or on behalf of another Seerr user (`seerr_request`)
-- **"Is it ready yet?"** — `seerr_request_status` follows a request from approval to the Radarr or Sonarr download queue (with progress and any problems, when those are configured), then checks whether it's in Jellyfin. It returns a one-line `summary`, such as "Downloading 75%." or "Available in Jellyfin.".
-- **Issues** — problems users reported, with the latest comment (`seerr_list_issues`). Comment on, resolve or reopen one (`seerr_update_issue`).
-
-**With Seerr and Radarr/Sonarr both configured, new titles go through Seerr:**
-- **The model is told to request through Seerr.** Its instructions say to add new titles with `seerr_request`. Seerr then applies its approval rules and quotas, records who asked, and sends the title to Radarr or Sonarr with its own defaults.
-- **Direct adds become admin-only.** `radarr_add_movie` and `sonarr_add_series` move to `admin` mode, and their descriptions say to use `seerr_request` unless asked to bypass Seerr. So standard-mode clients can't skip Seerr's approvals.
-- **Nothing else changes.** Searching, changing profiles and monitoring, and the other Radarr/Sonarr tools stay in `standard` for titles already added. Without Seerr, the add tools stay in `standard` as before.
-
-## Requirements
-
-- Python 3.11+ (required by FastMCP 4)
-- [uv](https://docs.astral.sh/uv/) (recommended) or pip
-- A Jellyfin server with an API key
-
-## Installation
+Needs Python 3.11+, [uv](https://docs.astral.sh/uv/), and a Jellyfin API key (**Administration → Advanced → API Keys** in the dashboard).
 
 ```bash
 git clone https://github.com/safwyls/jellyfin-mcp-server.git
 cd jellyfin-mcp-server
 uv sync
+cp .env.example .env   # set JELLYFIN_URL, JELLYFIN_API_KEY, JELLYFIN_USERNAME
+uv run jellyfin-mcp    # MCP over stdio; normally your client starts this for you
 ```
 
-For Docker or TrueNAS you don't need a local install; see [Running over the network](#running-over-the-network-docker--truenas).
+`JELLYFIN_USERNAME` is resolved to a user ID on first use. API keys can't use `/Users/Me`, so per-user calls need it.
 
-## Configuration
+Claude Code picks the server up from this repo's `.mcp.json` when you open the folder. To use it from any project, see [Connecting a client](#connecting-a-client).
 
-1. Generate an API key in the Jellyfin dashboard under **Administration > Advanced > API Keys**
+## Running in Docker or on TrueNAS
 
-2. Copy the example env file and fill in your values:
+The image runs `MCP_TRANSPORT=http`: MCP streamable HTTP at `http://<host>:8000/mcp`. `GET /health` answers without auth and backs the container's health check. On startup the log shows what it reached (Jellyfin and its version, each configured service, each media folder), so check it first when something fails.
 
-```bash
-cp .env.example .env
-```
+**Keep it private.** In `standard` and `admin` mode the tools change your server, and in `admin` mode they can also restart it and move media files.
+- **LAN.** Set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN.
+- **Outside your network.** To reach it from outside, use a VPN, [HTTPS](#https), or [Cloudflare Access](#claudes-web-and-mobile-apps-cloudflare-access).
+- **Other people.** Don't share the token; run a [user-mode](#sharing-with-your-jellyfin-users-user-mode) container instead.
 
-```env
-JELLYFIN_URL=https://your-jellyfin-server.com
-JELLYFIN_API_KEY=your-api-key-here
-JELLYFIN_USERNAME=your-username-here
-```
-
-The username is resolved to a user ID on first use. User-scoped API calls (playlists, watch state, item details, etc.) need it, because API key authentication doesn't support the `/Users/Me` endpoint.
-
-### Access modes
-
-`JELLYFIN_MCP_MODE` controls which tools exist at all. Tools outside the mode are never registered, so clients can't see or call them.
-
-| Mode | Tools | Count |
-|------|-------|-------|
-| `read-only` | Only tools that read. Nothing on the server or any device can change. | 25 |
-| `standard` *(default)* | Read tools, plus: scans and scheduled tasks; watch state and favorites; playlist and collection editing; metadata edits, refreshes and re-identification; artwork; subtitle downloads; and playback control on devices | 45 |
-| `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only) (server logs, plugins and updates, users and devices, server restart) and the [file tools](#file-management-admin-mode-only) (rename, merge, trash and restore) | 55 |
-| `user` | For sharing with your Jellyfin users over HTTPS. Each person connects with their own Quick Connect link, and tools act only on their account: search and browse, shows, their watch state and favorites, their playlists, and their own devices. No API key. See [Sharing with your Jellyfin users](#sharing-with-your-jellyfin-users-user-mode). | 28 |
-
-These counts are without Radarr and Sonarr. Each one adds tools once configured:
-- **Radarr:** 5 read tools, 3 more in `standard`, and 4 more in `admin`.
-- **Sonarr:** 6 read tools, 3 more in `standard`, and 4 more in `admin`.
-- **Seerr:** 4 read tools and 3 more in `standard`. With Radarr or Sonarr also configured, their add tools move from `standard` to `admin` (see [Seerr](#seerr-optional)). In `user` mode Seerr adds 4 tools: search, request, and the caller's own requests and their status. `user` mode has no Radarr or Sonarr tools.
-
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`, `rename_item_files` and `trash_duplicate`. With Radarr or Sonarr configured, `radarr_rename_movie`, `radarr_delete_movie`, `sonarr_rename_series`, `sonarr_delete_series` and the queue tools (`*_remove_from_queue`, `*_manual_import`) are destructive too. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
-
-## Running locally
-
-```bash
-uv run jellyfin-mcp
-```
-
-The server talks MCP over stdio by default, so an MCP client normally starts it for you. [Connecting a client](#connecting-a-client) shows where each client's config goes, both for a local install and for a server running on Docker or TrueNAS.
-
-> Upgrading from 0.1: the server is now a package with a `jellyfin-mcp` command, and `jellyfin_mcp.py` is gone. Change `python jellyfin_mcp.py` to `jellyfin-mcp` (or `python -m jellyfin_mcp`) in any existing config.
-
-## Development
-
-```bash
-uv sync            # includes the dev dependency group (pytest, respx)
-uv run pytest -q
-```
-
-Unit tests in `tests/test_*.py` mock Jellyfin with respx and drive the tools through an in-memory MCP client.
-- **CI:** they run on Python 3.11, 3.12 and 3.13 before every image build. CI runs with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`, so a FastMCP upgrade that removes something breaks CI rather than the running server.
-- **Live checks:** `tests/test_01_*.spec.md` through `tests/test_09_*.spec.md` are manual checks to run against a real server. The later ones change real data and say how to restore it.
-
-## Running over the network (Docker / TrueNAS)
-
-Set `MCP_TRANSPORT=http` and the server speaks MCP streamable HTTP at `http://<host>:8000/mcp` instead of stdio. The Docker image does this by default.
+### Settings
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `JELLYFIN_URL` | — | Jellyfin base URL as reachable **from the container**, e.g. `http://192.168.1.50:8096` |
-| `JELLYFIN_API_KEY` | — | Jellyfin API key |
-| `JELLYFIN_USERNAME` | — | Jellyfin user for user-scoped calls |
-| `MCP_AUTH_TOKEN` | *(empty)* | Shared secret; clients send `Authorization: Bearer <token>`. If empty, the endpoint is unauthenticated. |
-| `JELLYFIN_MCP_MODE` | `standard` | `read-only`, `standard`, or `admin` (see [Access modes](#access-modes)) |
-| `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`, `http`, or `sse` |
-| `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | `0.0.0.0` / `8000` / `/mcp` | Listen address and endpoint path |
-| `MCP_TLS_CERT` / `MCP_TLS_KEY` | *(empty)* | PEM certificate and key files; set both to serve HTTPS directly (see [HTTPS](#https)) |
-| `MCP_PUBLIC_URL` | *(empty)* | `user` mode only: the `https://` address people reach the server at, e.g. `https://mcp.example.com` |
-| `JELLYFIN_MCP_DATA_DIR` | `data` (`/data` in Docker) | `user` mode only: where personal links are stored |
-| `MCP_CF_ACCESS_TEAM` / `MCP_CF_ACCESS_AUD` | *(empty)* | Not `user` mode: also accept requests Cloudflare Access signed in, for Claude's web and mobile apps. Your team domain and the Access application's AUD tag (see [Cloudflare Access](#admin-access-from-claude-on-the-web-and-phone-cloudflare-access)). |
-| `MCP_CLIENT_IP_HEADER` | *(empty)* | `user` mode: header that carries each visitor's address, set by your proxy, e.g. `CF-Connecting-IP` behind Cloudflare. Used for the sign-in limits on `/connect`. |
-| `JELLYFIN_VERIFY_SSL` | `true` | Set `false` only for an https Jellyfin with a self-signed certificate |
-| `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Optional: enables the Radarr tools. Use the URL as reached from the container, including any URL base, e.g. `http://192.168.0.3:7878`. |
-| `SONARR_URL` / `SONARR_API_KEY` | *(empty)* | Optional: enables the Sonarr tools, e.g. `http://192.168.0.3:8989`. |
-| `SEERR_URL` / `SEERR_API_KEY` | *(empty)* | Optional: enables the Seerr tools, e.g. `http://192.168.0.3:5055`. |
-| `ARR_VERIFY_SSL` | `true` | Set `false` only if Radarr, Sonarr or Seerr use https with a self-signed certificate |
-| `JELLYFIN_MCP_PATH_MAP` | *(empty)* | File tools only: where Jellyfin's library paths are mounted in this container, as `jellyfin_path=container_path;…`. Leave empty when they're mounted at the same paths Jellyfin uses. |
+| `JELLYFIN_URL` | — | Jellyfin as reached **from the container**, e.g. `http://192.168.1.50:8096`. Not `localhost`, which is the container itself. |
+| `JELLYFIN_API_KEY` / `JELLYFIN_USERNAME` | — | API key, and the user that per-user tools act as (not used in `user` mode) |
+| `JELLYFIN_MCP_MODE` | `standard` | `read-only`, `standard`, `admin` or `user` |
+| `MCP_AUTH_TOKEN` | *(empty)* | Clients send `Authorization: Bearer <token>`. Empty means no authentication. |
+| `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`, `http` or `sse` |
+| `MCP_HOST` / `MCP_PORT` / `MCP_PATH` | `0.0.0.0` / `8000` / `/mcp` | Where it listens |
+| `MCP_TLS_CERT` / `MCP_TLS_KEY` | *(empty)* | PEM files to serve HTTPS directly |
+| `MCP_CF_ACCESS_TEAM` / `MCP_CF_ACCESS_AUD` | *(empty)* | Accept [Cloudflare Access](#claudes-web-and-mobile-apps-cloudflare-access) sign-ins (not in `user` mode) |
+| `MCP_PUBLIC_URL` | *(empty)* | `user` mode: the `https://` address people use |
+| `MCP_CLIENT_IP_HEADER` | *(empty)* | `user` mode: header your proxy sets to each visitor's address, e.g. `CF-Connecting-IP` |
+| `JELLYFIN_MCP_DATA_DIR` | `data` (`/data` in Docker) | `user` mode: where personal links are stored |
+| `RADARR_URL` / `RADARR_API_KEY` | *(empty)* | Enables the Radarr tools, e.g. `http://192.168.0.3:7878` (include any URL base) |
+| `SONARR_URL` / `SONARR_API_KEY` | *(empty)* | Enables the Sonarr tools, e.g. `http://192.168.0.3:8989` |
+| `SEERR_URL` / `SEERR_API_KEY` | *(empty)* | Enables the Seerr tools, e.g. `http://192.168.0.3:5055` |
+| `JELLYFIN_VERIFY_SSL` / `ARR_VERIFY_SSL` | `true` | `false` only for https with a self-signed certificate |
+| `JELLYFIN_MCP_PATH_MAP` | *(empty)* | File tools: `jellyfin_path=container_path;…` when media isn't mounted at Jellyfin's paths |
 
-`GET /health` returns `{"status":"ok"}` without auth and backs the image's `HEALTHCHECK`. On startup the container logs whether it reached Jellyfin and which version it found, so check the app logs first if tools fail.
+`.env.example` lists them all with comments. Radarr and Sonarr keys are under **Settings → General → Security** in each app. Seerr's is under **Settings → General**. A service with only one of its two settings is refused at startup.
 
-In `standard` mode the tools can delete playlists and collections, rewrite metadata, start scans, and control playback on your devices. In `admin` mode they can also restart the server and, if media is mounted, rename and trash media files. So set `MCP_AUTH_TOKEN` (`openssl rand -hex 32`) and keep the port on your LAN or behind a VPN. Don't port-forward it to the internet. The token travels in plain text over HTTP, so to reach the server from outside your network, use a VPN or [HTTPS](#https). Use `JELLYFIN_MCP_MODE=read-only` for clients that should only look. To give other people access, don't share the token: run a second container in [`user` mode](#sharing-with-your-jellyfin-users-user-mode). To use your own admin server from Claude's web or mobile app, put it behind [Cloudflare Access](#admin-access-from-claude-on-the-web-and-phone-cloudflare-access) instead of exposing it.
-
-### HTTPS
-
-There are two ways to serve HTTPS:
-- **Proxy or tunnel (recommended for the internet).** A Cloudflare Tunnel, Caddy, Traefik or Nginx Proxy Manager in front of port 8000 terminates TLS and renews certificates. `compose.users.yaml` runs a Cloudflare Tunnel, so no ports need to be opened.
-- **Directly.** Mount a certificate and key into the container and set `MCP_TLS_CERT` and `MCP_TLS_KEY` to their paths. The server then speaks HTTPS on `MCP_PORT`, and the health check follows. You renew the certificate yourself and restart the container to load a new one.
-
-Either way, clients connect to `https://…/mcp`.
-
-### Admin access from Claude on the web and phone (Cloudflare Access)
-
-Claude's web, desktop and mobile apps add servers as custom connectors. Those sign in with OAuth and can't send `MCP_AUTH_TOKEN`. Put the server behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/secure-mcp-servers/) with managed OAuth: Claude signs in through Access, and Access forwards each request with a JWT it signed (`Cf-Access-Jwt-Assertion`). Set `MCP_CF_ACCESS_TEAM` and `MCP_CF_ACCESS_AUD` and the server accepts that JWT. It checks the signature against your team's public keys (`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`), the issuer, and that it was issued for this application. A forged header gets a 401.
-
-1. **Give the server a hostname.** In your Cloudflare Tunnel, add a public hostname such as `jf-admin.example.com`, pointing at the container, for example `http://192.168.0.3:8000`.
-2. **Protect the whole hostname with Access.** Go to **Zero Trust → Access → Applications → Add an application → Self-hosted**:
-   - Use the hostname from step 1, with no path.
-   - Add an **Allow** policy for your own email only. Add any login requirements you want here, such as two-factor.
-   - Turn on **managed OAuth**, so Claude's connector can sign in.
-   - If Claude's sign-in later fails with a redirect error, add `https://claude.ai/api/mcp/auth_callback` to the application's allowed redirect URIs.
-3. **Tell the server about it:**
-   ```yaml
-   MCP_CF_ACCESS_TEAM: myteam.cloudflareaccess.com   # Zero Trust → Settings → team domain
-   MCP_CF_ACCESS_AUD: 4799bc36…                      # the application's "Application Audience (AUD) Tag"
-   ```
-   Keep `MCP_AUTH_TOKEN` too: Claude Code on your LAN keeps using it, and it guards the container's LAN port. The log shows `Accepting Cloudflare Access sign-ins from myteam.cloudflareaccess.com and MCP_AUTH_TOKEN` at startup. It also shows `Cloudflare Access sign-in: <email>` the first time each person connects.
-4. **Add the connector.** In Claude, go to **Settings → Connectors → Add custom connector** and enter `https://jf-admin.example.com/mcp`. Claude opens Cloudflare's login; sign in with the email the policy allows.
-
-Things to know:
-- **Who gets in is decided in Access.** Anyone your Access policy allows gets the full tool set of this server's mode. To offer a smaller set over the web, point the hostname at a second container in `standard` mode instead, and keep `admin` on your LAN.
-- **Don't use the same Access application on another hostname.** The AUD tag ties the JWT to this application. A JWT that Access issued for one of your other apps is refused.
-- **To switch individual tools off for web use,** use a [Cloudflare MCP server portal](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/) instead of this setup. It needs more setup, including an API call, because its dashboard only adds OAuth servers. It also prefixes every tool name with the server's ID.
-
-### Any Docker host
+### Docker
 
 ```bash
 cp .env.example .env   # fill in JELLYFIN_* and MCP_AUTH_TOKEN
@@ -259,12 +112,9 @@ curl http://localhost:8000/health
 
 ### TrueNAS SCALE (24.10 or later)
 
-TrueNAS custom apps pull an image, so get one into a registry first:
+The workflow in `.github/workflows/docker.yml` tests every push to `main`, then publishes `ghcr.io/safwyls/jellyfin-mcp-server:latest` for amd64 and arm64. A fork publishes its own image, which starts out private: make the package public, or add GHCR credentials under **Apps → Configuration → Manage Container Image Registries**. To build on the NAS instead, run `sudo docker build -t jellyfin-mcp:latest .` and use that image with `pull_policy: never`.
 
-- **GHCR (easiest):** push this repo to GitHub. `.github/workflows/docker.yml` runs the tests, then builds `linux/amd64` and `linux/arm64` images and publishes `ghcr.io/<owner>/jellyfin-mcp-server:latest` on every push to `main`. Pull requests only check that the image builds. The package starts out private. Either make it public (GitHub → Packages → package settings → Change visibility) or add GHCR credentials under TrueNAS **Apps → Configuration → Manage Container Image Registries**.
-- **Build on the NAS:** clone the repo onto a dataset, then run `sudo docker build -t jellyfin-mcp:latest .` from a TrueNAS shell and use `image: jellyfin-mcp:latest` with `pull_policy: never`.
-
-Then go to **Apps → Discover Apps → ⋮ → Install via YAML** and paste:
+Install it from **Apps → Discover Apps → ⋮ → Install via YAML**:
 
 ```yaml
 services:
@@ -274,149 +124,127 @@ services:
     ports:
       - "8000:8000"
     environment:
-      JELLYFIN_URL: http://192.168.1.50:8096   # your Jellyfin host:port
+      JELLYFIN_URL: http://192.168.1.50:8096   # the NAS's LAN IP and Jellyfin's port
       JELLYFIN_API_KEY: your-api-key
       JELLYFIN_USERNAME: your-username
       MCP_AUTH_TOKEN: your-long-random-token
-      # JELLYFIN_MCP_MODE: read-only   # or admin; default standard
-      # For the file tools (admin mode), also mount your media; see "Mounting media for the file tools".
+      # JELLYFIN_MCP_MODE: admin
 ```
 
-If Jellyfin also runs as a TrueNAS app, use the NAS's LAN IP plus the web port shown in the Jellyfin app's settings (Jellyfin's own default is `8096`). Don't use `localhost`, which points at the MCP container itself.
+TrueNAS doesn't fill in `${...}` variables, so put the values in directly. To update after a new image is published, open the app and choose **Update**, which pulls the new `latest`.
 
-To update after a new image is published, open the app in **Apps** and choose **Update** (or edit and save it), so TrueNAS pulls the new `latest` image.
+### Media for the file tools
 
-### Mounting media for the file tools
-
-The [file tools](#file-management-admin-mode-only) only work in `admin` mode, and only on folders mounted into this container. They need write access, and they're simplest when the folders are mounted at **the same paths the Jellyfin container uses**. Those paths differ between setups, so look yours up instead of copying the example below.
-1. **Find Jellyfin's paths.** Use whichever is easiest:
-   - Ask the server: the `list_libraries` tool returns each library's `locations`, such as `/movies` and `/tv`.
-   - In Jellyfin, open **Dashboard → Libraries** and check each library's folders.
-   - In TrueNAS, open the Jellyfin app's settings and note each storage entry's **host path** and **mount path**, for example `/mnt/tank/media/movies` → `/movies`.
-2. **Add the same mounts to the MCP app,** with the same host path and the same mount path. Also run it as the same user and group as Jellyfin (TrueNAS apps default to `568:568`), so its renames have the same file permissions.
-
-This example assumes Jellyfin uses `/movies` and `/tv`. Replace both sides with your own paths:
+The file tools need `admin` mode and Jellyfin's media folders mounted read-write, ideally **at the same paths Jellyfin uses**. To find those paths, use `list_libraries` (each library's `locations`), **Dashboard → Libraries**, or the Jellyfin app's storage settings in TrueNAS. Run the container as Jellyfin's user and group (TrueNAS apps use `568:568`), so renamed files keep their permissions:
 
 ```yaml
-services:
-  jellyfin-mcp:
-    image: ghcr.io/safwyls/jellyfin-mcp-server:latest
-    user: "568:568"                     # same user and group as the Jellyfin app
-    environment:
-      JELLYFIN_MCP_MODE: admin
-      # ...JELLYFIN_URL, JELLYFIN_API_KEY, JELLYFIN_USERNAME, MCP_AUTH_TOKEN as above
+    user: "568:568"
     volumes:
-      # <host path on the NAS>:<the path Jellyfin uses>
-      - /mnt/tank/media/movies:/movies
+      - /mnt/tank/media/movies:/movies   # host path : the path Jellyfin uses
       - /mnt/tank/media/tv:/tv
 ```
 
-Collection and playlist libraries, such as Jellyfin's internal `/config/data/collections`, hold no media files and don't need mounting.
+The startup log says whether each library folder is `writable`, `read-only` or `NOT MOUNTED`, and `list_item_files` shows `visible: true` for files the container can see. If you can't use Jellyfin's paths, map them: `JELLYFIN_MCP_PATH_MAP: "/movies=/media/movies;/tv=/media/tv"`. Keep media out of `/data`, which holds the server's own state.
 
-On startup, the app log shows one line per library folder, saying whether it's `writable`, `read-only` or `NOT MOUNTED`. To check a single item, run `list_item_files` on it: `visible: true` means the container can see its file.
+Moves are plain renames, which don't cross filesystems. So each library folder gets its own trash folder, and nothing moves between datasets. Collection and playlist folders hold no media and don't need mounting. The Radarr and Sonarr tools don't need media mounted at all: they ask the apps to do the work.
 
-If you can't mount at Jellyfin's paths, map them instead. For example, with Jellyfin's `/movies` and `/tv` mounted at `/data/movies` and `/data/tv` in the MCP container: `JELLYFIN_MCP_PATH_MAP: "/movies=/data/movies;/tv=/data/tv"`.
+## Remote access
 
-Moves and trashing use plain renames, which don't work across filesystems. So the trash folder (`.jellyfin-mcp-trash`) sits inside each library folder, and a rename never moves a file to a different dataset. The trash folder contains a `.ignore` file, so Jellyfin skips it when scanning.
+### HTTPS
 
-### Connecting Radarr and Sonarr
+- **Proxy or tunnel (recommended):** a Cloudflare Tunnel, Caddy, Traefik or Nginx Proxy Manager in front of port 8000 handles certificates. Streamable HTTP needs response buffering off, which Caddy and Traefik do by default. In Nginx Proxy Manager, add `proxy_buffering off;`.
+- **Directly:** mount a certificate and key and set `MCP_TLS_CERT` / `MCP_TLS_KEY`. You renew the certificate yourself and restart the container to load it.
 
-Add each app's address and API key to the MCP app's environment. Find the key in each app under **Settings → General → Security**. Use the NAS's LAN IP and the app's port, plus any URL base set in the app (**Settings → General → URL Base**):
+### Claude's web and mobile apps (Cloudflare Access)
 
-```yaml
-    environment:
-      RADARR_URL: http://192.168.0.3:7878
-      RADARR_API_KEY: your-radarr-api-key
-      SONARR_URL: http://192.168.0.3:8989
-      SONARR_API_KEY: your-sonarr-api-key
-```
+Claude's custom connectors connect from Anthropic's servers and sign in with OAuth, so they can't send `MCP_AUTH_TOKEN`. Put the server behind [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/secure-mcp-servers/) with managed OAuth. Claude signs in through Access, and Access forwards each request with a JWT it signed (`Cf-Access-Jwt-Assertion`). The server checks that JWT against your team's public keys, its issuer and the application's AUD tag, so a forged header gets a 401.
 
-On startup, the app log shows `Connected to Radarr <version>` and `Connected to Sonarr <version>`, or the reason it couldn't connect. The mode line ends with `(with Radarr, Sonarr)`. Leave a service's two settings unset to turn its tools off. Setting only one of the two is refused at startup.
+1. **Hostname:** in your Cloudflare Tunnel, add a public hostname such as `jf-admin.example.com` pointing at the container (`http://192.168.0.3:8000`).
+2. **Access application:** **Zero Trust → Access → Applications → Add → Self-hosted**:
+   - Cover the whole hostname (no path).
+   - Add an **Allow** policy for your email only, plus any login requirements such as two-factor.
+   - Turn on **managed OAuth**.
+   - Add `https://claude.ai/api/mcp/auth_callback` to its allowed redirect URIs.
+3. **Server settings:**
+   ```yaml
+   MCP_CF_ACCESS_TEAM: myteam.cloudflareaccess.com   # Zero Trust → Settings
+   MCP_CF_ACCESS_AUD: <the application's Application Audience (AUD) Tag>
+   ```
+   Keep `MCP_AUTH_TOKEN` as well, for Claude Code on your LAN. The startup log says `Accepting Cloudflare Access sign-ins from …`.
+4. **Connector:** in Claude, go to **Settings → Connectors → Add custom connector**:
+   - **URL:** `https://jf-admin.example.com/mcp`
+   - **Authentication:** *Sign in now*
+   - **OAuth client:** *Register automatically* (Access supports dynamic registration, not Claude's published identity)
+   - Sign in with the email you allowed.
 
-The Radarr and Sonarr tools don't need media mounted: they ask the apps to do the work. If you also use the file tools, mounted media is still required for files Radarr and Sonarr don't track.
+If tools fail with a 401 after signing in, the container log says why. `audience mismatch` means `MCP_CF_ACCESS_AUD` holds another application's tag: the log shows the tag Access actually used.
 
-### Connecting Seerr
-
-Add Seerr's address and API key, which is under Seerr's **Settings → General**:
-
-```yaml
-    environment:
-      SEERR_URL: http://192.168.0.3:5055
-      SEERR_API_KEY: your-seerr-api-key
-```
-
-On startup, the log shows `Connected to Seerr <version>`. Requests made with the API key count as made by Seerr's admin user, unless a tool is given `user`. With Radarr and Sonarr also configured, `seerr_request_status` can report download progress as well as approval and availability.
+Everyone the Access policy allows gets this server's full tool set. To offer less over the web, point the hostname at a second container in `standard` mode, and keep `admin` on your LAN. To switch individual tools off instead, Cloudflare's [MCP server portals](https://developers.cloudflare.com/cloudflare-one/access-controls/ai-controls/mcp-portals/) can do that. They take more setup, though, and rename every tool with a server prefix.
 
 ## Sharing with your Jellyfin users (user mode)
 
-A container with `JELLYFIN_MCP_MODE=user` gives each of your Jellyfin users their own MCP connection, for whichever assistant they use (Claude, ChatGPT, Claude Code and others). Run it next to your own admin or standard container.
+A second container with `JELLYFIN_MCP_MODE=user` gives each of your Jellyfin users their own MCP connection, for whichever assistant they use.
 
-**How people connect:**
 1. They open `https://<your domain>/connect` and press **Get a Quick Connect code**.
-2. They enter the code in any Jellyfin app they're signed into (profile or Settings → **Quick Connect**).
-3. The page shows their personal link, `https://<your domain>/u/<secret>/mcp`, with setup steps for common assistants. They add it as a custom connector with no OAuth. Clients that can send headers can use `https://<your domain>/mcp` with the secret as a bearer token instead.
+2. They approve the code in a Jellyfin app they're signed into (profile or Settings → **Quick Connect**).
+3. The page shows their personal link, `https://<your domain>/u/<secret>/mcp`, with setup steps. They add it as a custom connector with no sign-in. Clients that send headers can instead use `/mcp` with the secret as a bearer token.
 
-**What it can do:** each link carries that person's own Jellyfin sign-in, and the server holds no API key. Jellyfin applies their usual library access, parental controls and playlist ownership. There are 28 tools:
-- search, browse and item details
-- shows, seasons, episodes and next up
-- their watch state, favorites and likes
-- their playlists and instant mixes
-- playback control on their own devices
+**What they get.** Every call runs with that person's own Jellyfin sign-in, and the server holds no API key, so Jellyfin applies their library access, parental controls and playlist ownership. They get 28 tools:
+- search, browse and details
+- shows and next up
+- their own watch state and playlists
+- playback on their own devices
 
-With Seerr configured, they can also search, request titles in their own name, and follow their own requests. Seerr matches them by their Jellyfin account, so each person needs to have signed in to Seerr once. Their Seerr calls are made as them (Seerr's `X-API-User` header), so Seerr applies their own request permissions, quotas and auto-approve settings, not the API key's. Nothing else is offered: no scans, metadata edits, collections, scheduled tasks, Radarr/Sonarr, admin or file tools. Tools never take a `user` argument here, and sessions from other people are filtered out.
+With Seerr configured they can also request titles and follow their own requests. Each person has to have signed in to Seerr once. Their calls go to Seerr as them, so Seerr applies their own permissions, quotas and auto-approve.
 
-**Requirements:**
-- Quick Connect enabled in Jellyfin (**Dashboard → General → Quick Connect**).
-- A domain with HTTPS. The server refuses to start in `user` mode unless `MCP_PUBLIC_URL` starts with `https://`, because the links work like passwords.
+They get no scans, metadata edits, collections, tasks, Radarr/Sonarr, admin or file tools. Tools never take a `user` argument here, and other people's sessions are hidden.
 
-**Deploying with a Cloudflare Tunnel (`compose.users.yaml`):** Cloudflare handles HTTPS, and the tunnel connects outward from your network, so you don't open any ports. Your domain needs to be on Cloudflare.
+**Requirements:** Quick Connect enabled (**Dashboard → General → Quick Connect**), and HTTPS. The server refuses to start in `user` mode unless `MCP_PUBLIC_URL` is `https://`, because links work like passwords.
 
-1. **Create the tunnel.** In the Cloudflare dashboard, go to **Zero Trust → Networks → Tunnels**, create a tunnel, and copy its token.
-2. **Add a public hostname** to the tunnel: your domain (e.g. `mcp.example.com`) → service `HTTP`, URL `jellyfin-mcp-users:8000`.
-3. **Put Access on `/connect` only.** Go to **Zero Trust → Access → Applications** and add a self-hosted application for your domain with the path `connect`. Give it an Allow policy listing your users' email addresses, and turn on the one-time PIN login method, so people get a code by email. Then only your people can start a Quick Connect sign-in, which stops strangers from getting codes to trick your users with. Don't protect the whole domain: assistants call `/u/…` and `/mcp` directly, and the link secret already guards those.
-4. **Start it:**
+### Deploying with a Cloudflare Tunnel
+
+`compose.users.yaml` runs the server next to `cloudflared`, so you don't open any ports:
+
+1. **Tunnel:** **Zero Trust → Networks → Tunnels**: create a tunnel and copy its token. Add a public hostname, e.g. `mcp.example.com`, with service `HTTP` and URL `jellyfin-mcp-users:8000`.
+2. **Access on `/connect` only:**
+   - Add a self-hosted Access application for your domain with the path `connect`.
+   - Give it an Allow policy listing your users' emails, with the one-time PIN login method.
+   - That way only your people can start a sign-in, so strangers can't get codes to trick your users with.
+   - Leave the rest of the domain open: assistants call `/u/…` and `/mcp` directly, and the link secret guards those. If a wider Access app (such as a wildcard) also covers the host, add a **Bypass** app for the hostname.
+3. **Start:**
    ```bash
    MCP_DOMAIN=mcp.example.com JELLYFIN_URL=http://192.168.1.50:8096 \
    CLOUDFLARE_TUNNEL_TOKEN=eyJ... docker compose -f compose.users.yaml up -d --build
    ```
-5. **Check it.** Open `https://mcp.example.com/connect` in a private window. Cloudflare should ask for your email first. `https://mcp.example.com/health` should return `{"status":"ok"}` without asking.
+4. **Check:**
+   - In a private window, `/connect` should ask for your email.
+   - `/health` should return `{"status":"ok"}`.
+   - `/mcp` without a token should get a 401 from the server, not a Cloudflare login.
 
-Things to know with Cloudflare:
-- **Visitors' addresses.** Cloudflare puts each visitor's address in the `CF-Connecting-IP` header and overwrites any value the visitor sends. The compose file sets `MCP_CLIENT_IP_HEADER: CF-Connecting-IP`, so `/connect` limits sign-ins per visitor: at most 3 waiting codes and 10 new codes per 10 minutes from one address. That header is only trustworthy when Cloudflare is the only way in. If you also publish the container's port, anyone who reaches that port can fake it.
-- **Bot protection.** Claude's connectors call your server from Anthropic's servers. If they fail to connect, check **Security → Events** for blocked requests, and skip Bot Fight Mode or WAF challenges for `/u/` and `/mcp`.
-- **Link secrets pass through Cloudflare,** because it terminates HTTPS.
-- **On TrueNAS,** run this server as a second custom app with `JELLYFIN_MCP_MODE: user`, `JELLYFIN_URL`, `MCP_PUBLIC_URL`, `MCP_CLIENT_IP_HEADER` and a dataset mounted at `/data`. Point a cloudflared app or container at it. Don't port-forward it.
+**On TrueNAS,** install it as a second custom app with `JELLYFIN_MCP_MODE: user`, `JELLYFIN_URL`, `MCP_PUBLIC_URL`, `MCP_CLIENT_IP_HEADER: CF-Connecting-IP`, and a dataset mounted at `/data` that its user can write. Leave out the API key and `MCP_AUTH_TOKEN`. If your `cloudflared` runs in a separate app, publish a port for the tunnel to reach, but don't port-forward it.
 
-**With your own reverse proxy instead:** replace the `cloudflared` service with your proxy, publish the MCP container's port 8000, and proxy your domain to it. Streamable HTTP needs response buffering off, which Caddy and Traefik do by default; in Nginx Proxy Manager add `proxy_buffering off;`. Remove `MCP_CLIENT_IP_HEADER`, and instead set `FORWARDED_ALLOW_IPS` to the proxy's address (or `*` if only the proxy can reach the container). uvicorn then takes each visitor's address from `X-Forwarded-For`. Only do this if your proxy replaces any `X-Forwarded-For` a visitor sends, as Caddy does by default; otherwise visitors can fake their address. Without either setting, every visitor shares the proxy's address and the same limit.
+**Sign-in limits.** `/connect` allows each visitor at most 3 waiting codes and 10 new codes per 10 minutes. Behind Cloudflare it reads the visitor's address from `CF-Connecting-IP`, which Cloudflare overwrites, so it can't be faked as long as Cloudflare is the only way in. Don't trust Cloudflare's `X-Forwarded-For`: it appends to whatever the visitor sent.
+
+**With another proxy instead,** leave `MCP_CLIENT_IP_HEADER` unset. Set `FORWARDED_ALLOW_IPS` to the proxy's address (or `*` if only the proxy can reach the container), and do that only if the proxy replaces any `X-Forwarded-For` the visitor sends, as Caddy does. If Claude's connectors fail behind Cloudflare, check **Security → Events** for bot or WAF blocks on `/u/` and `/mcp`.
 
 **Looking after links:**
-- **Storage.** Links are stored in `/data/links.json`. Keep that volume; without it everyone has to reconnect after an update. The file holds only a hash of each link's secret, so it can't be turned back into working links. It does hold each person's Jellyfin token, so keep it private.
-- **Turning a link off.** The person can paste the link into the form at the bottom of `/connect`. An admin can delete the "Jellyfin MCP link" device in Jellyfin's dashboard; the server then drops the link the next time it's used.
-- **Logs.** The server's own access log hides link secrets. If your proxy writes access logs, turn them off or scrub `/u/` paths, because the secret is part of the URL.
+- **Storage:** links are kept in `/data/links.json`, so keep that volume.
+  - It stores only a hash of each link's secret, which can't be turned back into a link.
+  - It also holds each person's Jellyfin token, so keep it private and backed up.
+- **Turning one off:** the person can paste their link into the form on `/connect`. You can delete their "Jellyfin MCP link" device in Jellyfin.
+- **Logs:** the server's access log shows link paths as `/u/***`. If your proxy logs paths, turn that off, because the secret is part of the URL.
 
 ## Connecting a client
 
-The examples use `http://truenas.local:8000/mcp`. Replace it with your server's address and port. Replace `your-long-random-token` with the container's `MCP_AUTH_TOKEN`. A wrong or missing token makes the client report a 401 (`Unauthorized`) error.
+The examples use `http://truenas.local:8000/mcp` and `your-long-random-token`. Replace them with your server's address and its `MCP_AUTH_TOKEN`. A 401 (`Unauthorized`) means a wrong or missing token.
 
 ### Claude Code
-
-Claude Code reads MCP servers from three places, depending on the scope:
-
-| Scope | Where it's stored | Who sees it |
-|-------|-------------------|-------------|
-| `local` *(default for `claude mcp add`)* | `~/.claude.json`, under the current project | Only you, only in this project |
-| `project` | `.mcp.json` at the project's root folder | Everyone who opens the project; meant to be committed |
-| `user` | `~/.claude.json` | Only you, in every project |
-
-`~/.claude.json` is in your home folder, which is `C:\Users\<you>\.claude.json` on Windows. Let `claude mcp add` write it rather than editing it by hand.
-
-**Server on Docker/TrueNAS.** To use it from every project, run:
 
 ```bash
 claude mcp add --scope user --transport http jellyfin http://truenas.local:8000/mcp --header "Authorization: Bearer your-long-random-token"
 ```
 
-To share it with a project instead, create `.mcp.json` in that project's root folder. Leave the token out of the file: `${JELLYFIN_MCP_TOKEN}` is read from an environment variable, so the file can be committed safely.
+`--scope user` makes it available in every project. To share it with one project instead, commit a `.mcp.json` in that project that reads the token from an environment variable:
 
 ```json
 {
@@ -430,78 +258,49 @@ To share it with a project instead, create `.mcp.json` in that project's root fo
 }
 ```
 
-**Local install (stdio).** This repo's own `.mcp.json` already registers the server, so opening Claude Code in this folder is enough. It reads `JELLYFIN_*` from `.env` in the repo folder. To use the local install from any project:
-
-```bash
-claude mcp add --scope user jellyfin -- uv run --project /path/to/jellyfin-mcp-server jellyfin-mcp
-```
-
-The `.env` file in `/path/to/jellyfin-mcp-server` is still used, whichever project you run Claude Code from.
-
-**Check the connection** with `claude mcp list`, which shows Connected or Failed to connect for each server. Inside a session, use `/mcp`.
+For a local install, use `claude mcp add --scope user jellyfin -- uv run --project /path/to/jellyfin-mcp-server jellyfin-mcp`. It still reads that folder's `.env`. Check connections with `claude mcp list`, or `/mcp` inside a session.
 
 ### Claude Desktop
 
-Claude Desktop reads `claude_desktop_config.json`:
+Edit `claude_desktop_config.json` via **Settings → Developer → Edit Config**. It lives at `%APPDATA%\Claude\` on Windows and `~/Library/Application Support/Claude/` on macOS. Microsoft Store installs may use a copy under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\`. Quit Claude completely and restart it after saving.
 
-| OS | Location |
-|----|----------|
-| Windows | `%APPDATA%\Claude\claude_desktop_config.json` |
-| macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
-
-To open it from the app, use **Settings** (from the Claude menu) → **Developer** → **Edit Config**. If the file already has an `mcpServers` block, add the `jellyfin` entry inside it. After saving, quit Claude Desktop completely (including from the system tray or menu bar) and start it again.
-
-> Microsoft Store installs of Claude Desktop have been reported to read a copy of this file under `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\` instead. If your changes have no effect, check there.
-
-The config file starts local programs (stdio servers), so a server on Docker/TrueNAS needs a small bridge.
-
-**Server on Docker/TrueNAS** — via [`mcp-remote`](https://github.com/geelen/mcp-remote). This needs [Node.js](https://nodejs.org/) 18 or newer installed on the computer running Claude Desktop.
+The config file only starts local programs, so reach a Docker or TrueNAS server through [`mcp-remote`](https://github.com/geelen/mcp-remote), which needs Node.js 18+:
 
 ```json
 {
   "mcpServers": {
     "jellyfin": {
       "command": "npx",
-      "args": [
-        "-y", "mcp-remote", "http://truenas.local:8000/mcp",
-        "--allow-http",
-        "--header", "Authorization:${AUTH_HEADER}"
-      ],
+      "args": ["-y", "mcp-remote", "http://truenas.local:8000/mcp", "--allow-http",
+               "--header", "Authorization:${AUTH_HEADER}"],
       "env": { "AUTH_HEADER": "Bearer your-long-random-token" }
     }
   }
 }
 ```
 
-`--allow-http` lets `mcp-remote` use plain `http://` on your LAN. Put the token in `env` exactly as shown, with no space after `Authorization:`: Claude Desktop on Windows mangles arguments that contain spaces.
+Keep the token in `env` with no space after `Authorization:`, because Claude Desktop on Windows mangles arguments with spaces. For a local install, use the full path to `uv` as the command, with `"args": ["run", "--project", "C:\\path\\to\\jellyfin-mcp-server", "jellyfin-mcp"]`.
 
-**Local install (stdio).** No Node.js needed. Use the full path to `uv` (find it with `where.exe uv` on Windows or `which uv` on macOS), because Claude Desktop may not see your shell's `PATH`. In JSON, Windows paths need doubled backslashes:
+### Claude on the web and phone
 
-```json
-{
-  "mcpServers": {
-    "jellyfin": {
-      "command": "C:\\Users\\you\\.local\\bin\\uv.exe",
-      "args": ["run", "--project", "C:\\Users\\you\\jellyfin-mcp-server", "jellyfin-mcp"],
-      "env": {
-        "JELLYFIN_URL": "http://192.168.1.50:8096",
-        "JELLYFIN_API_KEY": "your-api-key",
-        "JELLYFIN_USERNAME": "your-username"
-      }
-    }
-  }
-}
+Custom connectors connect from Anthropic's cloud, so they can't reach a LAN address. Use [Cloudflare Access](#claudes-web-and-mobile-apps-cloudflare-access) for your own server, and personal links from [user mode](#sharing-with-your-jellyfin-users-user-mode) for everyone else.
+
+### Other clients
+
+Point clients that speak streamable HTTP at `/mcp` with the header `Authorization: Bearer <token>`. For clients that only start local programs, use `npx -y mcp-remote http://truenas.local:8000/mcp --allow-http --header "Authorization: Bearer <token>"`, or `uv run --project /path/to/jellyfin-mcp-server jellyfin-mcp` for a local install.
+
+## Development
+
+```bash
+uv sync          # includes pytest and respx
+uv run pytest -q
 ```
 
-The `env` block can be left out if `.env` in the repo folder already has these values.
+Unit tests mock Jellyfin with respx and drive the tools through an in-memory MCP client.
+- **CI.** They run on Python 3.11 to 3.13 before every image build. They run with `FASTMCP_MCP_CAMELCASE_COMPAT=false`, and pytest fails on any `DeprecationWarning`, so a FastMCP upgrade that removes something breaks CI rather than the running server.
+- **Live specs.** `tests/test_01_*.spec.md` through `tests/test_13_*.spec.md` are manual checks against a real server. Those that change data say how to restore it.
 
-**Why not "custom connectors"?** Claude's **Customize → Connectors → Add custom connector** connects to the server from Anthropic's cloud, not from your computer. It needs a server that is publicly reachable over HTTPS on port 443, so it can't reach a LAN-only address like `http://truenas.local:8000`. Use the config file above instead.
-
-### Other MCP clients
-
-- **Clients that support streamable HTTP and custom headers:** point them at `http://truenas.local:8000/mcp` with the header `Authorization: Bearer your-long-random-token`.
-- **Clients that only start local programs:** use the same `mcp-remote` bridge as Claude Desktop: `npx -y mcp-remote http://truenas.local:8000/mcp --allow-http --header "Authorization: Bearer your-long-random-token"`.
-- **Local install:** have the client run `uv run --project /path/to/jellyfin-mcp-server jellyfin-mcp`.
+`CLAUDE.md` describes the code layout and the rules for adding tools.
 
 ## License
 
