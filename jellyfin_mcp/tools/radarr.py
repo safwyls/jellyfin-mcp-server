@@ -9,12 +9,17 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Literal
 
-from ..arr import ArrClient, file_quality, summarize_media_info, summarize_queue_entry
+from ..arr import SEERR_ADD_NOTE, ArrClient, file_quality, summarize_media_info, summarize_queue_entry, with_note
 from ..client import JellyfinClient, tool_error
 from ..registry import ToolRegistrar
 from ..summarize import split_csv
 
 Availability = Literal["announced", "inCinemas", "released"]
+
+
+def _seerr_note(enabled: bool):
+    """Decorator: add the 'use seerr_request instead' note to a docstring when Seerr is configured."""
+    return (lambda fn: with_note(fn, SEERR_ADD_NOTE)) if enabled else (lambda fn: fn)
 
 
 def summarize_movie(m: dict, profiles: dict[int, str] | None = None) -> dict:
@@ -53,7 +58,9 @@ def _summarize_lookup(m: dict) -> dict:
     return out
 
 
-def register(tool: ToolRegistrar, jf: JellyfinClient, radarr: ArrClient) -> None:
+def register(
+    tool: ToolRegistrar, jf: JellyfinClient, radarr: ArrClient, seerr_configured: bool = False
+) -> None:
     async def resolve_movie(movie_id: int | None, jellyfin_item_id: str | None, tmdb_id: int | None) -> dict:
         given = [v for v in (movie_id, jellyfin_item_id, tmdb_id) if v not in (None, "")]
         if len(given) != 1:
@@ -196,7 +203,9 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, radarr: ArrClient) -> None
         """Radarr's quality profiles, root folders (with free space) and tags — the choices for adding movies."""
         return await radarr.options()
 
-    @tool("write")
+    # With Seerr configured, adding goes through seerr_request; this direct add is admin-only.
+    @tool("admin" if seerr_configured else "write")
+    @_seerr_note(seerr_configured)
     async def radarr_add_movie(
         tmdb_id: int,
         quality_profile: str | None = None,

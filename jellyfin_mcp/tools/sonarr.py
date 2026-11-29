@@ -10,12 +10,17 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Literal
 
-from ..arr import ArrClient, summarize_queue_entry
+from ..arr import SEERR_ADD_NOTE, ArrClient, summarize_queue_entry, with_note
 from ..client import JellyfinClient, tool_error
 from ..registry import ToolRegistrar
 from ..summarize import split_csv
 
 Monitor = Literal["all", "future", "missing", "existing", "firstSeason", "lastSeason", "latestSeason", "pilot", "recent", "none"]
+
+
+def _seerr_note(enabled: bool):
+    """Decorator: add the 'use seerr_request instead' note to a docstring when Seerr is configured."""
+    return (lambda fn: with_note(fn, SEERR_ADD_NOTE)) if enabled else (lambda fn: fn)
 
 
 def summarize_series(s: dict, profiles: dict[int, str] | None = None) -> dict:
@@ -63,7 +68,9 @@ def _aired(e: dict, now: dt.datetime) -> bool:
         return False
 
 
-def register(tool: ToolRegistrar, jf: JellyfinClient, sonarr: ArrClient) -> None:
+def register(
+    tool: ToolRegistrar, jf: JellyfinClient, sonarr: ArrClient, seerr_configured: bool = False
+) -> None:
     async def resolve(
         series_id: int | None, jellyfin_item_id: str | None, tvdb_id: int | None
     ) -> tuple[dict, int | None, list[int] | None]:
@@ -258,7 +265,9 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, sonarr: ArrClient) -> None
         """Sonarr's quality profiles, root folders (with free space) and tags — the choices for adding series."""
         return await sonarr.options()
 
-    @tool("write")
+    # With Seerr configured, adding goes through seerr_request; this direct add is admin-only.
+    @tool("admin" if seerr_configured else "write")
+    @_seerr_note(seerr_configured)
     async def sonarr_add_series(
         tvdb_id: int,
         quality_profile: str | None = None,

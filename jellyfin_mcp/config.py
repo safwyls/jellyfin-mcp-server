@@ -43,6 +43,7 @@ class Settings:
     # Optional Radarr / Sonarr connections; their tools exist only when configured.
     radarr: ArrService | None = None
     sonarr: ArrService | None = None
+    seerr: ArrService | None = None
 
     @property
     def enabled_levels(self) -> frozenset[str]:
@@ -51,10 +52,11 @@ class Settings:
 
 @dataclass(frozen=True)
 class ArrService:
-    name: str  # "Radarr" / "Sonarr"
+    name: str  # "Radarr" / "Sonarr" / "Seerr"
     url: str
     api_key: str
     verify_ssl: bool = True
+    status_path: str = "/api/v3/system/status"  # Seerr: /api/v1/status
 
 
 def parse_arr_service(env: dict[str, str], name: str) -> ArrService | None:
@@ -70,7 +72,8 @@ def parse_arr_service(env: dict[str, str], name: str) -> ArrService | None:
     if not url.startswith(("http://", "https://")):
         raise ConfigError(f"{prefix}_URL must start with http:// or https:// (got '{url}')")
     verify = env.get("ARR_VERIFY_SSL", "true").strip().lower() not in _TRUTHY_OFF
-    return ArrService(name=name, url=url, api_key=key, verify_ssl=verify)
+    status_path = "/api/v1/status" if name == "Seerr" else "/api/v3/system/status"
+    return ArrService(name=name, url=url, api_key=key, verify_ssl=verify, status_path=status_path)
 
 
 def load_dotenv_files() -> None:
@@ -147,6 +150,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         path_map=path_map,
         radarr=parse_arr_service(env, "Radarr"),
         sonarr=parse_arr_service(env, "Sonarr"),
+        seerr=parse_arr_service(env, "Seerr"),
         jellyfin_url=url,
         jellyfin_api_key=api_key,
         jellyfin_username=username,

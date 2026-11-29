@@ -44,6 +44,17 @@ Radarr and Sonarr tools (`tools/radarr.py`, `tools/sonarr.py`) register only whe
 - **Admin-only tools.** Renames and deletes through the apps are admin-only and dry run by default.
 - **File-tool hand-off.** The file tools call `arr_owner()` before renaming or trashing. If Radarr or Sonarr tracks the file (matched by file name), they refuse and point to the app's tool. If a configured app is unreachable, they also refuse (fail closed).
 
+Seerr tools (`tools/seerr.py`) register only when `SEERR_*` is set. They use the same `ArrClient` against `/api/v1` (`ArrService.status_path` is `/api/v1/status`).
+- **Route source.** Check routes against `seerr-api.yml` in the `seerr-team/seerr` repo.
+- **Status codes.** `REQUEST_STATUS` / `MEDIA_STATUS` / `ISSUE_*` map Seerr's numeric codes. Unknown codes show as "status N".
+- **Titles.** Requests and issues carry only TMDb IDs, so titles come from `/movie/{id}` or `/tv/{id}`, cached per call.
+- **Request status.** `seerr_request_status` takes the optional Radarr/Sonarr clients and checks Jellyfin with `jf.items`. Each of those checks is caught separately, so one being down adds a `notes` entry instead of failing the tool.
+- **Routing.** With Seerr and Radarr/Sonarr both configured, new titles go through `seerr_request`:
+  - `server.build_instructions()` adds the routing rules to the model's instructions, only for the services that are configured.
+  - `radarr.register` / `sonarr.register` get `seerr_configured=True`, which registers `radarr_add_movie` / `sonarr_add_series` at `admin` level and adds `SEERR_ADD_NOTE` to their descriptions with `arr.with_note()`. The note goes after the summary line, so the `Args:` section still parses.
+
+  `tests/test_seerr.py` covers the routing, the descriptions and the instructions.
+
 Session tools take a session ID or device name. Resolve it with `sessions.resolve_session`, which also refuses devices without remote control. Check `supported_commands(session)` before sending a general command such as volume or `DisplayMessage`.
 
 ## Available Tools
@@ -112,6 +123,10 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `sonarr_missing_episodes` / `sonarr_activity` | *(Sonarr)* Aired, monitored episodes without files; queue and calendar |
 | `sonarr_add_series` / `sonarr_search` / `sonarr_update_series` | *(Sonarr)* Add, search series/season/episodes, change profile/monitoring |
 | `sonarr_rename_series` / `sonarr_delete_series` | *(Sonarr, admin)* Rename via Sonarr; remove from Sonarr; dry run by default |
+| `seerr_search` | *(Seerr)* Movies/shows with availability and request state |
+| `seerr_list_requests` / `seerr_request_status` | *(Seerr)* Requests by status/user; one request followed through Radarr/Sonarr to Jellyfin |
+| `seerr_list_issues` | *(Seerr)* Reported problems with latest comment |
+| `seerr_request` / `seerr_decide_request` / `seerr_update_issue` | *(Seerr)* Request (seasons, 4K, on behalf of a user); approve/decline; comment/resolve/reopen issues |
 | `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
@@ -133,6 +148,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_09_admin.spec.md` — admin mode gating, logs, plugins, users/devices, restart (run restart last)
 - `tests/test_10_files.spec.md` — file tools on a test copy: inspect, rename, merge/split, trash and restore (needs media mounted)
 - `tests/test_11_radarr_sonarr.spec.md` — Radarr/Sonarr tools on test items, and the file tools deferring to them (needs both configured)
+- `tests/test_12_seerr.spec.md` — Seerr search, requests and approval on a test title, request status through to Jellyfin, issues
 
 ## Transports
 
