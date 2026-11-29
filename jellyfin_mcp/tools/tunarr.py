@@ -52,6 +52,29 @@ _NEW_CHANNEL = {
 _NOT_SAVEABLE = ("fallback", "programCount", "transcoding", "sessions", "startTime", "programs")
 
 
+def shuffle_keeping_episode_order(programs: list[dict], groups: list[str],
+                                  rng: random.Random | None = None) -> list[dict]:
+    """Mix titles randomly while each show's episodes stay in order.
+
+    Each pick takes the next item of a show (or a movie), chosen with weight equal to how many
+    items it has left, so a long show is spread over the whole cycle instead of bunching.
+    """
+    rng = rng or random.Random()
+    queues: dict[str, list[dict]] = {}
+    for program, group in zip(programs, groups, strict=True):
+        queues.setdefault(group, []).append(program)
+    for queue in queues.values():
+        queue.reverse()  # pop() from the end takes them in their original order
+    keys = list(queues)
+    out: list[dict] = []
+    while keys:
+        key = rng.choices(keys, weights=[len(queues[k]) for k in keys])[0]
+        out.append(queues[key].pop())
+        if not queues[key]:
+            keys.remove(key)
+    return out
+
+
 def _icon(current: dict, url: str) -> dict:
     """The channel icon with a new image URL; "" clears it (Tunarr then shows its default)."""
     url = url.strip()
@@ -405,8 +428,8 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
         dry_run: bool = False,
     ) -> dict:
         """Append Jellyfin movies, episodes, whole shows or seasons, collections or playlists to
-        the end of a Tunarr channel's programming, picked by item ID or by genre. Shows are added in
-        episode order unless shuffled.
+        the end of a Tunarr channel's programming, picked by item ID or by genre. Shows play in
+        episode order, also when shuffled.
 
         Tunarr only knows items from the Jellyfin libraries it syncs; others are reported in
         not_in_tunarr. Channels run by a slot schedule are refused (edit those in Tunarr).
@@ -418,7 +441,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
                 movie and show in them. Combines with jellyfin_item_ids.
             media_types: With genres, which types to take: Movie, Series (both by default), Episode,
                 MusicVideo or Video, comma-separated.
-            shuffle: Shuffle the new items before adding them.
+            shuffle: Mix the new items in random order; each show's episodes stay in order.
             skip_existing: Leave out items already on the channel (default True).
             dry_run: Only report what would be added.
         """
@@ -443,6 +466,7 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
         existing = {i.get("id") for i in current.get("lineup") or [] if i.get("type") == "content"}
 
         to_add: list[dict] = []
+        shows: list[str] = []  # each program's show (or its own ID), for shuffling
         missing: list[dict] = []
         already = 0
         for item in items:
@@ -455,8 +479,9 @@ def register(tool: ToolRegistrar, jf: JellyfinClient, tunarr: TunarrClient) -> N
                 notes.append(f"Skipped {program_title(program)}: Tunarr has no duration for it.")
             else:
                 to_add.append(_with_jellyfin_parents(program, item))
+                shows.append(item.get("SeriesId") or item.get("Id"))
         if shuffle:
-            random.shuffle(to_add)
+            to_add = shuffle_keeping_episode_order(to_add, shows)
 
         out: dict[str, Any] = {"number": c.get("number"), "channel": c.get("name", "")}
         adds_ms = sum(p["duration"] for p in to_add)
