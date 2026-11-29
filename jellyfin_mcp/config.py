@@ -54,8 +54,6 @@ class Settings:
     # Serve HTTPS directly with this certificate and key (PEM files); empty = plain HTTP.
     tls_cert: str = ""
     tls_key: str = ""
-    # Optional GitHub sign-in (OAuth) for Claude's web, desktop and mobile connectors.
-    github: GitHubSignIn | None = None
 
     @property
     def enabled_levels(self) -> frozenset[str]:
@@ -73,47 +71,6 @@ class ArrService:
     api_key: str
     verify_ssl: bool = True
     status_path: str = "/api/v3/system/status"  # Seerr: /api/v1/status
-
-
-# Where Claude sends people back after sign-in: its web and mobile apps, and Claude Code's
-# local callback (any port).
-DEFAULT_OAUTH_REDIRECT_URIS = (
-    "https://claude.ai/api/mcp/auth_callback",
-    "https://claude.com/api/mcp/auth_callback",
-    "http://localhost:*",
-    "http://127.0.0.1:*",
-)
-
-
-@dataclass(frozen=True)
-class GitHubSignIn:
-    client_id: str
-    client_secret: str
-    # GitHub logins or numeric user IDs. IDs survive renames; a freed login can be taken.
-    allowed_users: tuple[str, ...]
-    # MCP clients may only ask to be sent back to these (wildcards like http://localhost:*).
-    redirect_uris: tuple[str, ...] = DEFAULT_OAUTH_REDIRECT_URIS
-
-
-def parse_github_sign_in(env: dict[str, str]) -> GitHubSignIn | None:
-    """Read MCP_GITHUB_CLIENT_ID / _SECRET / _ALLOWED_USERS and MCP_OAUTH_REDIRECT_URIS."""
-    client_id = env.get("MCP_GITHUB_CLIENT_ID", "").strip()
-    secret = env.get("MCP_GITHUB_CLIENT_SECRET", "").strip()
-    if not client_id and not secret:
-        return None
-    if not client_id or not secret:
-        missing = "MCP_GITHUB_CLIENT_ID" if not client_id else "MCP_GITHUB_CLIENT_SECRET"
-        raise ConfigError(f"GitHub sign-in is half configured: set {missing} too, or unset both.")
-    allowed = tuple(u.strip().lstrip("@") for u in env.get("MCP_GITHUB_ALLOWED_USERS", "").split(",")
-                    if u.strip().lstrip("@"))
-    if not allowed:
-        raise ConfigError(
-            "GitHub sign-in needs MCP_GITHUB_ALLOWED_USERS: the GitHub logins or user IDs allowed in. "
-            "Without it, anyone with a GitHub account could use this server."
-        )
-    redirects = tuple(u.strip() for u in env.get("MCP_OAUTH_REDIRECT_URIS", "").split(",") if u.strip())
-    return GitHubSignIn(client_id=client_id, client_secret=secret, allowed_users=allowed,
-                        redirect_uris=redirects or DEFAULT_OAUTH_REDIRECT_URIS)
 
 
 def parse_arr_service(env: dict[str, str], name: str) -> ArrService | None:
@@ -211,9 +168,6 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
     auth_token = env.get("MCP_AUTH_TOKEN", "")
     if mode == "user":
         _check_user_mode(transport, public_url, auth_token)
-    github = parse_github_sign_in(env)
-    if github:
-        _check_github(mode, transport, public_url)
 
     return Settings(
         path_map=path_map,
@@ -235,7 +189,6 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         data_dir=env.get("JELLYFIN_MCP_DATA_DIR", "data").strip() or "data",
         tls_cert=tls_cert,
         tls_key=tls_key,
-        github=github,
     )
 
 
@@ -248,37 +201,15 @@ def _check_user_mode(transport: str, public_url: str, auth_token: str) -> None:
             "MCP_AUTH_TOKEN doesn't apply in user mode: each person connects with their own "
             "link from /connect. Unset it."
         )
-    _require_https_url(
-        public_url,
-        needed_by="JELLYFIN_MCP_MODE=user",
-        why="Personal links work like passwords, so they're only handed out over HTTPS.",
-    )
-
-
-def _check_github(mode: str, transport: str, public_url: str) -> None:
-    """GitHub sign-in runs an OAuth server, which needs HTTP and its public https:// address."""
-    if mode == "user":
-        raise ConfigError(
-            "GitHub sign-in doesn't apply in user mode, where people connect with links from "
-            "/connect. Set it on the admin (or standard) server instead."
-        )
-    if transport == "stdio":
-        raise ConfigError("GitHub sign-in (MCP_GITHUB_CLIENT_ID) needs MCP_TRANSPORT=http.")
-    _require_https_url(
-        public_url,
-        needed_by="GitHub sign-in",
-        why="Sign-in tokens are only handed out over HTTPS.",
-    )
-
-
-def _require_https_url(public_url: str, *, needed_by: str, why: str) -> None:
-    """MCP_PUBLIC_URL must be https://, except plain http on this machine for local tests."""
     if not public_url:
         raise ConfigError(
-            f"{needed_by} needs MCP_PUBLIC_URL, the https:// address clients reach this server "
-            "at (e.g. https://mcp.example.com)."
+            "JELLYFIN_MCP_MODE=user needs MCP_PUBLIC_URL, the https:// address people reach "
+            "this server at (e.g. https://mcp.example.com)."
         )
     parsed = urlparse(public_url)
     local = parsed.hostname in ("localhost", "127.0.0.1", "::1")
     if parsed.scheme != "https" and not (parsed.scheme == "http" and local):
-        raise ConfigError(f"MCP_PUBLIC_URL must start with https:// (got '{public_url}'). {why}")
+        raise ConfigError(
+            f"MCP_PUBLIC_URL must start with https:// (got '{public_url}'). Personal links "
+            "work like passwords, so they're only handed out over HTTPS."
+        )
