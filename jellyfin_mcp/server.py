@@ -14,6 +14,7 @@ from starlette.responses import JSONResponse
 
 from . import connect
 from .arr import ArrClient, check_arr_connection
+from .cf_access import ServerAuth
 from .client import JellyfinClient, check_connection
 from .config import ConfigError, Settings, load_dotenv_files, load_settings
 from .links import LinkStore, LinkVerifier, RedactLinkSecrets
@@ -120,6 +121,9 @@ def create_server(
     auth: TokenVerifier | None
     if links is not None:
         auth = LinkVerifier(links, mcp_path=settings.path)
+    elif settings.cf_access:
+        # Claude's connectors sign in through Cloudflare Access; MCP_AUTH_TOKEN, if set, still works.
+        auth = ServerAuth(settings.auth_token, settings.cf_access)
     elif settings.transport != "stdio" and settings.auth_token:
         auth = StaticBearerVerifier(settings.auth_token)
     else:
@@ -170,6 +174,9 @@ def create_server(
 
     if links is not None:
         log.info("User mode: %d personal link(s); new ones at %s/connect", len(links), settings.public_url)
+    if settings.cf_access:
+        log.info("Accepting Cloudflare Access sign-ins from %s%s", settings.cf_access.team_domain,
+                 " and MCP_AUTH_TOKEN" if settings.auth_token else "")
     services = [s.name for s in (settings.radarr, settings.sonarr, settings.seerr) if s]
     log.info(
         "Mode '%s': %d tools enabled%s%s",
@@ -198,7 +205,7 @@ def main() -> None:
         mcp.run(show_banner=False)
         return
 
-    if not settings.auth_token and not settings.user_mode:
+    if not settings.auth_token and not settings.user_mode and not settings.cf_access:
         log.warning(
             "MCP_AUTH_TOKEN is not set; the MCP endpoint is open to anyone who can reach it."
         )

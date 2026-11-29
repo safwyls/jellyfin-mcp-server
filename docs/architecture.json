@@ -39,7 +39,7 @@
           "arr",
           "media"
         ],
-        "note": "The admin container stays private: the MCP portal or Claude Code on the LAN, both with MCP_AUTH_TOKEN."
+        "note": "Claude's apps sign in through Cloudflare Access (the server checks Access's JWT); Claude Code on the LAN uses MCP_AUTH_TOKEN."
       }
     ]
   },
@@ -78,7 +78,7 @@
       "id": "edge",
       "type": "security",
       "label": "Cloudflare edge",
-      "sublabel": "HTTPS, Access, MCP portal",
+      "sublabel": "HTTPS, Access sign-in",
       "brand": "cloudflare",
       "pos": [
         250,
@@ -323,7 +323,7 @@
       "id": "tunnel-admin",
       "from": "tunnel",
       "to": "admin",
-      "label": "portal, bearer",
+      "label": "Access JWT",
       "variant": "security"
     },
     {
@@ -406,7 +406,7 @@
       "title": "Admin mode",
       "items": [
         "Full tool set, including file and Radarr/Sonarr tools",
-        "Private: reached through the MCP portal or on the LAN",
+        "Web: Cloudflare Access sign-in; LAN: MCP_AUTH_TOKEN",
         "File changes go through plans, trash and dry runs"
       ]
     },

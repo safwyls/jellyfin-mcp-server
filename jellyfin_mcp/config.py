@@ -57,6 +57,8 @@ class Settings:
     # Serve HTTPS directly with this certificate and key (PEM files); empty = plain HTTP.
     tls_cert: str = ""
     tls_key: str = ""
+    # Also accept requests that Cloudflare Access let through (its signed JWT header).
+    cf_access: CloudflareAccess | None = None
 
     @property
     def enabled_levels(self) -> frozenset[str]:
@@ -74,6 +76,41 @@ class ArrService:
     api_key: str
     verify_ssl: bool = True
     status_path: str = "/api/v3/system/status"  # Seerr: /api/v1/status
+
+
+@dataclass(frozen=True)
+class CloudflareAccess:
+    team_domain: str  # e.g. "myteam.cloudflareaccess.com"
+    aud: str  # the Access application's AUD tag
+
+    @property
+    def issuer(self) -> str:
+        return f"https://{self.team_domain}"
+
+    @property
+    def certs_url(self) -> str:
+        return f"{self.issuer}/cdn-cgi/access/certs"
+
+
+def parse_cf_access(env: dict[str, str]) -> CloudflareAccess | None:
+    """Read MCP_CF_ACCESS_TEAM / MCP_CF_ACCESS_AUD; both or neither must be set."""
+    team = env.get("MCP_CF_ACCESS_TEAM", "").strip()
+    aud = env.get("MCP_CF_ACCESS_AUD", "").strip()
+    if not team and not aud:
+        return None
+    if not team or not aud:
+        missing = "MCP_CF_ACCESS_TEAM" if not team else "MCP_CF_ACCESS_AUD"
+        raise ConfigError(f"Cloudflare Access is half configured: set {missing} too, or unset both.")
+    # Accept "myteam", "myteam.cloudflareaccess.com" or "https://myteam.cloudflareaccess.com/".
+    domain = team.removeprefix("https://").removeprefix("http://").strip("/")
+    if "." not in domain:
+        domain += ".cloudflareaccess.com"
+    if "/" in domain or not domain.replace(".", "").replace("-", "").isalnum():
+        raise ConfigError(
+            f"MCP_CF_ACCESS_TEAM should be your Zero Trust team domain, like "
+            f"myteam.cloudflareaccess.com (got '{team}')."
+        )
+    return CloudflareAccess(team_domain=domain.lower(), aud=aud)
 
 
 def parse_arr_service(env: dict[str, str], name: str) -> ArrService | None:
@@ -171,6 +208,14 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
     auth_token = env.get("MCP_AUTH_TOKEN", "")
     if mode == "user":
         _check_user_mode(transport, public_url, auth_token)
+    cf_access = parse_cf_access(env)
+    if cf_access and mode == "user":
+        raise ConfigError(
+            "MCP_CF_ACCESS_* doesn't apply in user mode, where people connect with their own links "
+            "and Access guards only /connect. Set it on the admin (or standard) server instead."
+        )
+    if cf_access and transport == "stdio":
+        raise ConfigError("MCP_CF_ACCESS_TEAM/MCP_CF_ACCESS_AUD need MCP_TRANSPORT=http.")
 
     return Settings(
         path_map=path_map,
@@ -193,6 +238,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         client_ip_header=env.get("MCP_CLIENT_IP_HEADER", "").strip(),
         tls_cert=tls_cert,
         tls_key=tls_key,
+        cf_access=cf_access,
     )
 
 
