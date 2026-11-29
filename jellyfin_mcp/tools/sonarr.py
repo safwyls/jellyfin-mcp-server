@@ -10,12 +10,46 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Literal
 
-from ..arr import SEERR_ADD_NOTE, ArrClient, summarize_queue_entry, with_note
+from ..arr import (
+    SEERR_ADD_NOTE,
+    ArrClient,
+    file_quality,
+    filter_candidates,
+    has_permanent_rejection,
+    removal_effects,
+    summarize_queue_entry,
+    summarize_rejections,
+    with_note,
+)
 from ..client import JellyfinClient, tool_error
 from ..registry import ToolRegistrar
 from ..summarize import split_csv
 
 Monitor = Literal["all", "future", "missing", "existing", "firstSeason", "lastSeason", "latestSeason", "pilot", "recent", "none"]
+
+
+def _int_list(value: str, what: str) -> list[int]:
+    try:
+        ids = [int(v) for v in split_csv(value)]
+    except ValueError as e:
+        raise tool_error(f"{what} must be comma-separated numbers (got '{value}').") from e
+    if not ids:
+        raise tool_error(f"{what} is empty.")
+    return ids
+
+
+def _sonarr_candidate(c: dict) -> dict:
+    out: dict[str, Any] = {"file": c.get("relativePath") or c.get("name") or c.get("path"),
+                           "size_gb": round((c.get("size") or 0) / 1e9, 2)}
+    if q := file_quality(c):
+        out["quality"] = q
+    if series := c.get("series"):
+        out["matched"] = series.get("title")
+    if episodes := c.get("episodes"):
+        out["episodes"] = [f"S{e.get('seasonNumber', 0):02d}E{e.get('episodeNumber', 0):02d}" for e in episodes]
+    if rejections := summarize_rejections(c):
+        out["rejections"] = rejections
+    return out
 
 
 def _seerr_note(enabled: bool):
@@ -476,4 +510,124 @@ def register(
         await sonarr.delete(f"/api/v3/series/{series['id']}",
                             params={"deleteFiles": delete_files, "addImportListExclusion": add_exclusion})
         result["deleted"] = True
+        return result
+
+    @tool("admin", destructive=True)
+    async def sonarr_remove_from_queue(
+        queue_ids: str,
+        remove_from_client: bool = False,
+        blocklist: bool = False,
+        skip_redownload: bool = False,
+        dry_run: bool = True,
+    ) -> dict:
+        """Remove stuck or unwanted entries from Sonarr's download queue (IDs from sonarr_activity).
+
+        DRY RUN BY DEFAULT: shows the entries and exactly what removing them would do.
+
+        Args:
+            queue_ids: Comma-separated queue entry IDs.
+            remove_from_client: Also delete the download and its data from the download client
+                                (default False: it stays there, e.g. to keep seeding).
+            blocklist: Blocklist the release so Sonarr won't grab it again (default False).
+            skip_redownload: With blocklist, don't search for a replacement (default False).
+            dry_run: True (default) only previews; False removes.
+        """
+        ids = _int_list(queue_ids, "queue_ids")
+        entries = await sonarr.queue_entries_by_id(ids, includeSeries=True, includeEpisode=True)
+
+        def describe(q: dict) -> dict:
+            entry = summarize_queue_entry(q)
+            if q.get("series"):
+                entry["series"] = q["series"].get("title")
+            if q.get("episode"):
+                entry["episode"] = f"S{q['episode'].get('seasonNumber', 0):02d}E{q['episode'].get('episodeNumber', 0):02d}"
+            return entry
+
+        result: dict[str, Any] = {
+            "entries": [describe(q) for q in entries],
+            "effects": removal_effects(remove_from_client, blocklist, skip_redownload),
+        }
+        if dry_run:
+            result.update(dry_run=True, next="Call again with dry_run=False to remove them.")
+            return result
+        await sonarr.remove_from_queue(ids, remove_from_client, blocklist, skip_redownload)
+        result["removed"] = ids
+        return result
+
+    @tool("admin", destructive=True)
+    async def sonarr_manual_import(
+        queue_id: int | None = None,
+        download_id: str | None = None,
+        folder: str | None = None,
+        series_id: int | None = None,
+        jellyfin_item_id: str | None = None,
+        season_number: int | None = None,
+        files: str | None = None,
+        import_mode: Literal["auto", "move", "copy"] = "auto",
+        force: bool = False,
+        dry_run: bool = True,
+    ) -> dict:
+        """Manually import a finished download Sonarr couldn't import on its own (state importBlocked
+        or importPending in sonarr_activity) — e.g. a season pack matched to the wrong series.
+
+        DRY RUN BY DEFAULT: shows Sonarr's import preview — each file, the series and episodes it
+        matched, and any rejections. Files with a permanent rejection (e.g. "not an upgrade", which
+        would replace an existing file) are skipped unless force=True. Files Sonarr can't match to
+        episodes are skipped; passing series_id (and season_number) makes Sonarr re-match them.
+
+        Args:
+            queue_id: Queue entry ID from sonarr_activity (or pass download_id or folder).
+            download_id: The download client's ID for the download.
+            folder: A folder path as Sonarr sees it.
+            series_id: Match the files against this Sonarr series instead of Sonarr's guess.
+            jellyfin_item_id: Or a Jellyfin series/season ID (a season also sets season_number).
+            season_number: With a series, match against this season.
+            files: Only files whose path contains one of these comma-separated fragments.
+            import_mode: auto (default: Sonarr decides move or copy/hardlink), move, or copy.
+            force: Also import files with permanent rejections (default False).
+            dry_run: True (default) only previews; False imports.
+        """
+        if sum(v not in (None, "") for v in (queue_id, download_id, folder)) != 1:
+            raise tool_error("Pass exactly one of queue_id, download_id or folder.")
+        params: dict[str, Any] = {"filterExistingFiles": True}
+        if folder:
+            params["folder"] = folder
+        else:
+            params["downloadId"] = download_id or await sonarr.download_id_for(queue_id)  # type: ignore[arg-type]
+        if series_id or jellyfin_item_id:
+            series, season, _ = await resolve(series_id, jellyfin_item_id, None)
+            params["seriesId"] = series["id"]
+            season = season_number if season_number is not None else season
+            if season is not None:
+                params["seasonNumber"] = season
+        elif season_number is not None:
+            raise tool_error("season_number needs series_id or jellyfin_item_id.")
+        candidates = filter_candidates(await sonarr.get("/api/v3/manualimport", params=params) or [], files)
+        importable, skipped = [], []
+        for c in candidates:
+            if not (c.get("series") or {}).get("id") or not c.get("episodes"):
+                skipped.append(_sonarr_candidate(c) | {
+                    "skipped": "not matched to a series and episodes; pass series_id (and season_number)"})
+            elif has_permanent_rejection(c) and not force:
+                skipped.append(_sonarr_candidate(c) | {"skipped": "permanent rejection; pass force=True to import anyway"})
+            else:
+                importable.append(c)
+        result: dict[str, Any] = {"import": [_sonarr_candidate(c) for c in importable], "skipped": skipped,
+                                  "import_mode": import_mode}
+        if not candidates:
+            result["note"] = "Sonarr found no files to import there (they may already be imported)."
+            return result
+        if dry_run or not importable:
+            if importable:
+                result.update(dry_run=True, next="Call again with dry_run=False to import the files listed under 'import'.")
+            return result
+        result["command"] = await sonarr.command("ManualImport", importMode=import_mode, files=[
+            {"path": c["path"], "folderName": c.get("folderName"), "seriesId": c["series"]["id"],
+             "episodeIds": [e["id"] for e in c["episodes"]], "quality": c.get("quality"),
+             "languages": c.get("languages") or [], "releaseGroup": c.get("releaseGroup"),
+             "indexerFlags": c.get("indexerFlags") or 0, "releaseType": c.get("releaseType"),
+             "downloadId": c.get("downloadId")}
+            for c in importable
+        ])
+        result["note"] = "Sonarr imports in the background; the queue entry clears when it finishes (see sonarr_activity)."
         return result

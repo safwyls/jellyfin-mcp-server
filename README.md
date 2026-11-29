@@ -93,8 +93,11 @@ These tools appear only when you set the service's URL and API key (see [Connect
 - **Missing episodes:** monitored episodes that have aired but have no file, for one series or season, or across Sonarr (`sonarr_missing_episodes`).
 - **Search now:** `radarr_search_movie`; `sonarr_search` for a whole series, a season, or specific episodes. A Jellyfin episode ID searches just that episode.
 - **Change settings:** quality profile, monitoring, or minimum availability. For series, monitoring can also be set per season. For example, move a 1080p movie to a 4K profile and search for the upgrade.
-- **Activity:** the download queue (progress, ETA, warnings) and the release calendar.
+- **Activity:** the download queue (progress, ETA, warnings) and the release calendar. Each queue entry has an `id` and `download_id`, and imports that are stuck also show their `output_path` and the reason.
 - **Admin mode only:** rename files through Radarr or Sonarr (`radarr_rename_movie`, `sonarr_rename_series`), so they keep tracking them, and remove items from either app (`radarr_delete_movie`, `sonarr_delete_series`). Each of these is a dry run by default. Deleting keeps the files unless you pass `delete_files=true`.
+- **Unstick the queue (admin mode only, dry run by default):**
+  - **Manual import** (`radarr_manual_import`, `sonarr_manual_import`) a finished download the app couldn't import itself, by queue ID, download ID or folder. The dry run shows the app's own import preview: each file, what it matched, and any rejections. Pass a movie or series (or a Jellyfin ID) to re-match files that were matched wrongly or not at all, which helps with season packs. Files with a permanent rejection, such as "not an upgrade", which would replace an existing file, are skipped unless you pass `force=true`.
+  - **Remove queue entries** (`radarr_remove_from_queue`, `sonarr_remove_from_queue`), optionally blocklisting the release and choosing whether to search for another. The download stays in the download client unless you pass `remove_from_client=true`, which deletes it and its data.
 
 The file tools hand over to Radarr and Sonarr:
 - **Tracked files are refused.** `rename_item_files` and `trash_duplicate` refuse a file that Radarr or Sonarr tracks, and point to the Radarr or Sonarr tool to use instead. Renaming a tracked file behind their back would leave them reporting it missing.
@@ -158,11 +161,11 @@ The username is resolved to a user ID on first use. User-scoped API calls (playl
 | `admin` | Everything in `standard`, plus the [admin tools](#administration-admin-mode-only) (server logs, plugins and updates, users and devices, server restart) and the [file tools](#file-management-admin-mode-only) (rename, merge, trash and restore) | 55 |
 
 These counts are without Radarr and Sonarr. Each one adds tools once configured:
-- **Radarr:** 5 read tools, 3 more in `standard`, and 2 more in `admin`.
-- **Sonarr:** 6 read tools, 3 more in `standard`, and 2 more in `admin`.
+- **Radarr:** 5 read tools, 3 more in `standard`, and 4 more in `admin`.
+- **Sonarr:** 6 read tools, 3 more in `standard`, and 4 more in `admin`.
 - **Seerr:** 4 read tools and 3 more in `standard`. With Radarr or Sonarr also configured, their add tools move from `standard` to `admin` (see [Seerr](#seerr-optional)).
 
-Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`, `rename_item_files` and `trash_duplicate`. With Radarr or Sonarr configured, `radarr_rename_movie`, `radarr_delete_movie`, `sonarr_rename_series` and `sonarr_delete_series` are destructive too. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
+Every tool also carries MCP hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`). Clients that honor them, such as Claude Code, can ask before running destructive tools: `delete_playlist`, `modify_playlist`, `delete_collection`, `modify_collection`, `update_item_metadata`, `apply_metadata_match`, `refresh_item_metadata`, `set_item_image`, `run_scheduled_task` and, in admin mode, `restart_server`, `rename_item_files` and `trash_duplicate`. With Radarr or Sonarr configured, `radarr_rename_movie`, `radarr_delete_movie`, `sonarr_rename_series`, `sonarr_delete_series` and the queue tools (`*_remove_from_queue`, `*_manual_import`) are destructive too. `set_user_data` isn't flagged destructive, because watch state and favorites can be set back. Marking an item unplayed does clear its resume position and play count.
 
 ## Running locally
 

@@ -82,6 +82,31 @@ Tools under test: every `radarr_*` and `sonarr_*` tool, plus `rename_item_files`
 - **When** I call `trash_duplicate` with the Radarr-tracked copy as `item_id`
 - **Then** it refuses, saying to swap `item_id` and `duplicate_of`
 
+### Test: queue IDs show up
+- **When** I call `radarr_activity(include="queue")` and `sonarr_activity(include="queue")`
+- **Then** every queue item has an `id` and `download_id`
+- **And** items stuck importing (`state` "importBlocked" or "importPending") also show `output_path` and the reason under `problems`
+
+### Test: manual import of a stuck download
+- **Given** a queue entry with `state` "importBlocked", such as a season pack Sonarr couldn't match
+- **When** I call `sonarr_manual_import(queue_id=<id>)` (or `radarr_manual_import`)
+- **Then** the dry run matches the app's own **Activity → Queue → Manual Import** screen for it
+- **And** files with a permanent rejection appear under `skipped` with the reason
+- **If** files were matched to the wrong series or no series:
+- **When** I call it again with `jellyfin_item_id=<the right series or season>`
+- **Then** they're re-matched to that series and its episodes
+- **Only if** the `import` list is right:
+- **When** I call it with `dry_run=False`
+- **Then** the app imports the files, the queue entry clears, and the episodes appear in Jellyfin after its scan
+
+### Test: remove a leftover queue entry
+- **Given** a queue entry that's finished but stuck, or unwanted
+- **When** I call `radarr_remove_from_queue(queue_ids=<id>)` (or the Sonarr one)
+- **Then** the dry run lists the entry, and `effects` says the download stays in the client
+- **When** I call it with `dry_run=False` (add `remove_from_client=True` only if you want the download and its data deleted too)
+- **Then** the entry is gone from the app's queue
+- **And** the download is still in the client, unless `remove_from_client` was set
+
 ### Test: remove the test items
 - **When** I call `radarr_delete_movie(tmdb_id=<test movie>)`
 - **Then** the dry run shows `delete_files` false and nothing is removed

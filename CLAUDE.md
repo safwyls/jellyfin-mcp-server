@@ -41,7 +41,9 @@ File tools (`tools/files.py`, admin only) change media on disk. Keep their files
 Radarr and Sonarr tools (`tools/radarr.py`, `tools/sonarr.py`) register only when `RADARR_*` / `SONARR_*` are set. Both apps use one client, `jellyfin_mcp/arr.py` (`ArrClient`: X-Api-Key header, readable errors including validation lists, `command()`, `pick_profile()`, `pick_root_folder()`).
 - **Item lookup.** Tools that act on one item take an app ID, a TMDb/TVDb ID, or a `jellyfin_item_id`, resolved through `resolve_movie` / `resolve`. Sonarr's `resolve` also returns the season and episode numbers when given a Jellyfin season or episode.
 - **Routes.** Check new routes against `src/Radarr.Api.V3/openapi.json` / `src/Sonarr.Api.V3/openapi.json` in each app's repo. Command names (`MoviesSearch`, `EpisodeSearch`, `RenameFiles`…) aren't in the specs; they're the ones the web UIs send.
-- **Admin-only tools.** Renames and deletes through the apps are admin-only and dry run by default.
+- **Admin-only tools.** Renames, deletes, queue removal and manual import through the apps are admin-only and dry run by default.
+- **Queue and import.** `ArrClient.queue_entries_by_id` refuses IDs that aren't in the queue, and `remove_from_queue` uses `DELETE /queue/{id}` for one ID or `/queue/bulk` for several. Queue removal leaves the download in the client unless `remove_from_client=True`.
+- **Manual import.** It previews with `GET /manualimport` (filterExistingFiles, plus `movieId` or `seriesId`/`seasonNumber` to re-match files), then runs the `ManualImport` command. Files with a `permanent` rejection are skipped unless `force=True`, because "not an upgrade" would replace an existing file. Sonarr files also need a matched series and episodes.
 - **File-tool hand-off.** The file tools call `arr_owner()` before renaming or trashing. If Radarr or Sonarr tracks the file (matched by file name), they refuse and point to the app's tool. If a configured app is unreachable, they also refuse (fail closed).
 
 Seerr tools (`tools/seerr.py`) register only when `SEERR_*` is set. They use the same `ArrClient` against `/api/v1` (`ArrService.status_path` is `/api/v1/status`).
@@ -118,11 +120,13 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `radarr_activity` | *(Radarr)* Download queue and release calendar |
 | `radarr_add_movie` / `radarr_search_movie` / `radarr_update_movie` | *(Radarr)* Add, search now, change profile/monitoring |
 | `radarr_rename_movie` / `radarr_delete_movie` | *(Radarr, admin)* Rename via Radarr; remove from Radarr; dry run by default |
+| `radarr_manual_import` / `radarr_remove_from_queue` | *(Radarr, admin)* Import a stuck download (re-match, force); remove queue entries; dry run by default |
 | `sonarr_lookup_series` / `sonarr_options` | *(Sonarr)* Find series to add; quality profiles, root folders, tags |
 | `sonarr_list_series` / `sonarr_get_series` | *(Sonarr)* Series by state; one series' seasons, profile, path |
 | `sonarr_missing_episodes` / `sonarr_activity` | *(Sonarr)* Aired, monitored episodes without files; queue and calendar |
 | `sonarr_add_series` / `sonarr_search` / `sonarr_update_series` | *(Sonarr)* Add, search series/season/episodes, change profile/monitoring |
 | `sonarr_rename_series` / `sonarr_delete_series` | *(Sonarr, admin)* Rename via Sonarr; remove from Sonarr; dry run by default |
+| `sonarr_manual_import` / `sonarr_remove_from_queue` | *(Sonarr, admin)* Import a stuck download or season pack (re-match to a series/season, force); remove queue entries; dry run by default |
 | `seerr_search` | *(Seerr)* Movies/shows with availability and request state |
 | `seerr_list_requests` / `seerr_request_status` | *(Seerr)* Requests by status/user; one request followed through Radarr/Sonarr to Jellyfin |
 | `seerr_list_issues` | *(Seerr)* Reported problems with latest comment |

@@ -140,6 +140,72 @@ class ArrClient:
     async def profile_names(self) -> dict[int, str]:
         return {p["id"]: p.get("name", "") for p in await self.get("/api/v3/qualityprofile") or []}
 
+    # -- queue -------------------------------------------------------------
+
+    async def queue_records(self, **include: bool) -> list[dict]:
+        data = await self.get("/api/v3/queue", params={"page": 1, "pageSize": 500, **include}) or {}
+        return data.get("records", [])
+
+    async def queue_entries_by_id(self, ids: list[int], **include: bool) -> list[dict]:
+        """The queue entries with these IDs; refuses if any ID isn't in the queue."""
+        records = {q.get("id"): q for q in await self.queue_records(**include)}
+        if missing := [i for i in ids if i not in records]:
+            raise tool_error(
+                f"Queue entr{'y' if len(missing) == 1 else 'ies'} {missing} aren't in {self.name}'s queue "
+                f"(it may have finished or been removed). See {self.name.lower()}_activity for current IDs."
+            )
+        return [records[i] for i in ids]
+
+    async def remove_from_queue(
+        self, ids: list[int], remove_from_client: bool, blocklist: bool, skip_redownload: bool
+    ) -> None:
+        params = {
+            "removeFromClient": remove_from_client,
+            "blocklist": blocklist,
+            "skipRedownload": skip_redownload,
+            "changeCategory": False,
+        }
+        if len(ids) == 1:
+            await self.delete(f"/api/v3/queue/{ids[0]}", params=params)
+        else:
+            await self.request("DELETE", "/api/v3/queue/bulk", params=params, json={"ids": ids})
+
+    async def download_id_for(self, queue_id: int) -> str:
+        entry = (await self.queue_entries_by_id([queue_id]))[0]
+        if not entry.get("downloadId"):
+            raise tool_error(f"{self.name} queue entry {queue_id} has no download ID; pass folder instead.")
+        return entry["downloadId"]
+
+
+def removal_effects(remove_from_client: bool, blocklist: bool, skip_redownload: bool) -> list[str]:
+    """Plain-language description of a queue removal, for dry runs and results."""
+    effects = ["Removes the entry from the queue."]
+    effects.append(
+        "Also removes the download (and its data) from the download client."
+        if remove_from_client else "Leaves the download in the download client."
+    )
+    if blocklist:
+        effects.append("Blocklists the release so it won't be grabbed again.")
+        effects.append("Does not search for a replacement." if skip_redownload
+                       else "Searches for a different release automatically.")
+    return effects
+
+
+def summarize_rejections(c: dict) -> list[str]:
+    return [f"{r.get('reason')} ({r.get('type', 'unknown')})" for r in c.get("rejections") or [] if r.get("reason")]
+
+
+def has_permanent_rejection(c: dict) -> bool:
+    return any((r.get("type") or "").lower() == "permanent" for r in c.get("rejections") or [])
+
+
+def filter_candidates(candidates: list[dict], files: str | None) -> list[dict]:
+    """Keep candidates whose path contains any of the comma-separated name fragments."""
+    wanted = [f.strip().lower() for f in (files or "").split(",") if f.strip()]
+    if not wanted:
+        return candidates
+    return [c for c in candidates if any(w in (c.get("path") or "").lower() for w in wanted)]
+
 
 SEERR_ADD_NOTE = (
     "Seerr is configured: request new titles with seerr_request instead, so Seerr's approvals, "
@@ -157,7 +223,9 @@ def with_note(fn, note: str):
 def summarize_queue_entry(q: dict) -> dict:
     """One download in Radarr's/Sonarr's queue: progress, state and any warnings."""
     size, left = q.get("size") or 0, q.get("sizeleft") or 0
-    out: dict[str, Any] = {"title": q.get("title", ""), "status": q.get("status")}
+    out: dict[str, Any] = {"id": q.get("id"), "title": q.get("title", ""), "status": q.get("status")}
+    if q.get("downloadId"):
+        out["download_id"] = q["downloadId"]
     if size:
         out["progress_percent"] = round(100 * (size - left) / size, 1)
         out["size_gb"] = round(size / 1e9, 2)
@@ -173,6 +241,8 @@ def summarize_queue_entry(q: dict) -> dict:
         problems.insert(0, q["errorMessage"])
     if problems:
         out["problems"] = problems[:5]
+    if q.get("outputPath") and q.get("trackedDownloadState") in ("importBlocked", "importPending", "failedPending"):
+        out["output_path"] = q["outputPath"]
     return out
 
 
