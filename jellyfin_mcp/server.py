@@ -19,6 +19,7 @@ from .client import JellyfinClient, check_connection
 from .config import ConfigError, Settings, load_dotenv_files, load_settings
 from .links import LinkStore, LinkVerifier, RedactLinkSecrets
 from .registry import ToolRegistrar
+from .tunarr import TunarrClient, check_tunarr_connection
 from .tools import (
     admin,
     boxsets,
@@ -36,6 +37,7 @@ from .tools import (
     status,
     subtitles,
     tasks,
+    tunarr,
     userdata,
 )
 
@@ -61,6 +63,10 @@ _SEERR_AND_ARR_INSTRUCTIONS = """\
 Seerr is configured, so do not add titles with radarr_add_movie/sonarr_add_series unless the user
 explicitly asks to bypass Seerr (those tools are admin-only here). Searching, profile changes and
 other Radarr/Sonarr tools are fine for titles that are already added.
+"""
+_TUNARR_INSTRUCTIONS = """\
+Tunarr tools (tunarr_*) manage live-TV channels built from this Jellyfin's media. To fill a channel,
+find Jellyfin item IDs with search_media/browse_library and pass them to tunarr_add_to_channel.
 """
 
 
@@ -91,6 +97,8 @@ def build_instructions(settings: Settings) -> str:
         parts.append(_SEERR_INSTRUCTIONS)
         if has_arr:
             parts.append(_SEERR_AND_ARR_INSTRUCTIONS)
+    if settings.tunarr:
+        parts.append(_TUNARR_INSTRUCTIONS)
     return "".join(parts)
 
 
@@ -171,13 +179,16 @@ def create_server(
     if settings.seerr:
         seerr.register(tool, jf, ArrClient(settings.seerr, transport=http_transport),
                        radarr=radarr_client, sonarr=sonarr_client)
+    # Tunarr has no per-user permissions, so none of its tools is user_safe (see tools/tunarr.py).
+    if settings.tunarr:
+        tunarr.register(tool, jf, TunarrClient(settings.tunarr, transport=http_transport))
 
     if links is not None:
         log.info("User mode: %d personal link(s); new ones at %s/connect", len(links), settings.public_url)
     if settings.cf_access:
         log.info("Accepting Cloudflare Access sign-ins from %s%s", settings.cf_access.team_domain,
                  " and MCP_AUTH_TOKEN" if settings.auth_token else "")
-    services = [s.name for s in (settings.radarr, settings.sonarr, settings.seerr) if s]
+    services = [s.name for s in (settings.radarr, settings.sonarr, settings.seerr, settings.tunarr) if s]
     log.info(
         "Mode '%s': %d tools enabled%s%s",
         settings.mode,
@@ -213,6 +224,8 @@ def main() -> None:
     for service in (settings.radarr, settings.sonarr, settings.seerr):
         if service:
             check_arr_connection(service)
+    if settings.tunarr:
+        check_tunarr_connection(settings.tunarr)
     if settings.mode == "admin":
         files.log_mount_status(settings)
     # Link secrets travel in request paths; keep them out of the access log.

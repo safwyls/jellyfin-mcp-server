@@ -47,6 +47,7 @@ class Settings:
     radarr: ArrService | None = None
     sonarr: ArrService | None = None
     seerr: ArrService | None = None
+    tunarr: TunarrService | None = None
     # User mode: the public base URL people reach this server at (links are built from it),
     # and where personal links are stored.
     public_url: str = ""
@@ -76,6 +77,19 @@ class ArrService:
     api_key: str
     verify_ssl: bool = True
     status_path: str = "/api/v3/system/status"  # Seerr: /api/v1/status
+
+
+@dataclass(frozen=True)
+class TunarrService:
+    """Tunarr has no API key. It is open, or protected by HTTP Basic auth when Tunarr itself
+    runs with TUNARR_BASIC_AUTH_USER / TUNARR_BASIC_AUTH_PASSWORD."""
+
+    url: str
+    username: str = ""
+    password: str = ""
+    verify_ssl: bool = True
+    name: str = "Tunarr"
+    status_path: str = "/api/version"
 
 
 @dataclass(frozen=True)
@@ -128,6 +142,24 @@ def parse_arr_service(env: dict[str, str], name: str) -> ArrService | None:
     verify = env.get("ARR_VERIFY_SSL", "true").strip().lower() not in _TRUTHY_OFF
     status_path = "/api/v1/status" if name == "Seerr" else "/api/v3/system/status"
     return ArrService(name=name, url=url, api_key=key, verify_ssl=verify, status_path=status_path)
+
+
+def parse_tunarr_service(env: dict[str, str]) -> TunarrService | None:
+    """Read TUNARR_URL, plus TUNARR_USERNAME / TUNARR_PASSWORD (both or neither) for Basic auth."""
+    url = env.get("TUNARR_URL", "").strip().rstrip("/")
+    user = env.get("TUNARR_USERNAME", "").strip()
+    password = env.get("TUNARR_PASSWORD", "")
+    if not url:
+        if user or password:
+            raise ConfigError("TUNARR_USERNAME/TUNARR_PASSWORD are set but TUNARR_URL isn't. Set it too, or unset them.")
+        return None
+    if not url.startswith(("http://", "https://")):
+        raise ConfigError(f"TUNARR_URL must start with http:// or https:// (got '{url}')")
+    if bool(user) != bool(password):
+        missing = "TUNARR_PASSWORD" if user else "TUNARR_USERNAME"
+        raise ConfigError(f"Tunarr's sign-in is half configured: set {missing} too, or unset both.")
+    verify = env.get("ARR_VERIFY_SSL", "true").strip().lower() not in _TRUTHY_OFF
+    return TunarrService(url=url, username=user, password=password, verify_ssl=verify)
 
 
 def load_dotenv_files() -> None:
@@ -222,6 +254,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         radarr=parse_arr_service(env, "Radarr"),
         sonarr=parse_arr_service(env, "Sonarr"),
         seerr=parse_arr_service(env, "Seerr"),
+        tunarr=parse_tunarr_service(env),
         jellyfin_url=url,
         jellyfin_api_key=api_key,
         jellyfin_username=username,
