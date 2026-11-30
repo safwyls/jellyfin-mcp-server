@@ -20,7 +20,7 @@ An MCP (Model Context Protocol) server that exposes Jellyfin media server manage
 - `jellyfin_mcp/cf_access.py` — optional Cloudflare Access sign-in (`ServerAuth`: `MCP_AUTH_TOKEN` and/or Access's signed JWT)
 - `jellyfin_mcp/tunarr.py` — `TunarrClient` (an `ArrClient` with optional Basic auth): channel lookup, Jellyfin ID → Tunarr program lookup, startup check
 - `jellyfin_mcp/healthcheck.py` — the Docker `HEALTHCHECK` (follows `MCP_TLS_CERT`)
-- `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`
+- `jellyfin_mcp/tools/*.py` — one module per tool group, each with `register(tool, jf)`. `jellyfin_mcp/tools/README.md` lists every tool with its level, hints and user-mode availability.
 - `jellyfin_mcp/summarize.py`, `media_info.py` — trim Jellyfin JSON for the LLM
 - `docs/architecture.json` → `docs/architecture.html` (Archify, showcase quality) and `docs/architecture.svg` (the viewer's **Export → SVG**, embedded in the README). After changing the JSON, re-deliver the HTML and re-export the SVG, so the two match.
 
@@ -28,7 +28,7 @@ Built on FastMCP 4 (MCP Python SDK v2). Use the SDK's snake_case field names (`r
 
 List items with `jf.items(params, user)`, never a bare `jf.get("/Items")`. Without `userId`, Jellyfin 12 answers `/Items` with the top-level folders and collections and ignores `IncludeItemTypes`, so results come back short with no error. That's what broke `find_metadata_problems` on a 12.4 server. Other item endpoints such as `/Items/{id}/Similar` also need `userId`. `tests/test_user_scoping.py` checks every listing tool. Add new ones to it.
 
-New tools go in the matching `tools/` module with the right level, and get a unit test (`tests/test_tools.py`, `tests/test_phase2.py`). Check routes against the server's `/api-docs/openapi.json`. Jellyfin 10.9 moved several per-user routes from `/Users/{userId}/...` to `?userId=`. Use `jf.uses_user_query_routes()` to pick between them (see `set_user_data`), and `jf.get_item()` to fetch one item.
+New tools go in the matching `tools/` module with the right level, get a unit test (`tests/test_tools.py`, `tests/test_phase2.py`), and get a row in `jellyfin_mcp/tools/README.md` (`tests/test_tools_readme.py` checks it). Check routes against the server's `/api-docs/openapi.json`. Jellyfin 10.9 moved several per-user routes from `/Users/{userId}/...` to `?userId=`. Use `jf.uses_user_query_routes()` to pick between them (see `set_user_data`), and `jf.get_item()` to fetch one item.
 
 `DELETE /Items/{id}` deletes whatever the ID is, including media files on disk. Any tool that calls it must first check the item's type with `jf.require_type(...)` (see `delete_playlist`, `delete_collection`).
 
