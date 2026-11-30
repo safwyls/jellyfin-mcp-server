@@ -13,6 +13,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 # Install the package itself (non-editable) so the runtime stage needs only the venv.
+COPY LICENSE ./
 COPY jellyfin_mcp ./jellyfin_mcp
 RUN uv sync --frozen --no-dev --no-editable
 
