@@ -316,4 +316,4 @@ Unit tests mock Jellyfin with respx and drive the tools through an in-memory MCP
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE). This project started as a fork of Alpha's Jellyfin MCP server (March 2026), whose copyright notice the license keeps.
