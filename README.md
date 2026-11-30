@@ -10,6 +10,8 @@ For an interactive version, with guided views and links to the source of each pa
 
 ## What it can do
 
+Every tool, with its level, hints and whether it's offered in `user` mode, is listed in [jellyfin_mcp/tools/README.md](jellyfin_mcp/tools/README.md).
+
 | Area | Tools |
 |------|-------|
 | Libraries | List libraries, rescan all or one, item counts per type and library |
