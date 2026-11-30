@@ -171,8 +171,9 @@ Session tools take a session ID or device name. Resolve it with `sessions.resolv
 | `tunarr_create_filler_list` / `tunarr_update_filler_list` | *(Tunarr)* Create a filler list from Jellyfin items, libraries or genres; rename, add or remove items |
 | `tunarr_set_channel_filler` | *(Tunarr)* Attach a filler list to channels (or `all`) with weight and cooldown, or detach it |
 | `tunarr_delete_filler_list` | *(Tunarr, admin)* Delete a filler list; dry run by default, lists the channels using it |
-| `list_scheduled_tasks` | List all scheduled tasks with IDs, names, and states |
+| `list_scheduled_tasks` | List all scheduled tasks with IDs, names, states and schedules |
 | `run_scheduled_task` | Trigger a scheduled task to run immediately |
+| `set_task_triggers` | *(admin)* Replace a task's schedule: every N hours, daily/weekly at a time, at startup |
 | `server_status` | Get server info, active sessions, scheduled tasks, and activity log |
 
 ## Testing
@@ -184,7 +185,7 @@ Also run the relevant live test specs against the real server to verify correctn
 - `tests/test_01_libraries.spec.md` — library listing and scanning
 - `tests/test_02_search_browse.spec.md` — search, browse, details, recent, similar
 - `tests/test_03_playlists.spec.md` — playlist CRUD and modification
-- `tests/test_04_scheduled_tasks.spec.md` — scheduled task listing and triggering
+- `tests/test_04_scheduled_tasks.spec.md` — scheduled task listing, triggering and schedules
 - `tests/test_05_server_status.spec.md` — server status sections
 - `tests/test_06_user_data_collections.spec.md` — watch state, playlist rename/move/instant mix, collections, delete guards
 - `tests/test_07_metadata.spec.md` — metadata audit, identify, edit/lock, refresh, artwork, subtitles

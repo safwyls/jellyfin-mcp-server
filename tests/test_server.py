@@ -45,7 +45,7 @@ async def test_standard_mode_has_all_tools():
 
 
 ADMIN_READ_TOOLS = {"read_server_log", "list_plugins", "list_users_and_devices", "list_item_files", "list_trash"}
-ADMIN_DESTRUCTIVE_TOOLS = {"restart_server", "rename_item_files", "trash_duplicate"}
+ADMIN_DESTRUCTIVE_TOOLS = {"restart_server", "rename_item_files", "trash_duplicate", "set_task_triggers"}
 ADMIN_OTHER_TOOLS = {"restore_from_trash", "manage_versions"}
 ADMIN_TOOLS = ADMIN_READ_TOOLS | ADMIN_DESTRUCTIVE_TOOLS | ADMIN_OTHER_TOOLS
 
@@ -55,8 +55,9 @@ async def test_admin_tools_only_in_admin_mode():
     assert not (ADMIN_TOOLS & standard.keys())
     admin = await tool_map("admin")
     assert ADMIN_TOOLS <= admin.keys()
-    assert len(admin) == len(standard) + len(ADMIN_TOOLS) == 55
-    # Admin tools that only read are hinted read-only; file changes and restart are destructive.
+    assert len(admin) == len(standard) + len(ADMIN_TOOLS) == 56
+    # Admin tools that only read are hinted read-only; file changes, restart and schedule
+    # replacement are destructive.
     for name in ADMIN_READ_TOOLS:
         assert admin[name].annotations.read_only_hint is True, name
     for name in ADMIN_DESTRUCTIVE_TOOLS:

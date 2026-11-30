@@ -22,7 +22,7 @@ Every tool, with its level, hints and whether it's offered in `user` mode, is li
 | Metadata | Audit a library (unidentified items, missing overviews, posters or genres, duplicates, missing episodes), fix a wrong match, edit fields (locked so refreshes don't undo them), refresh, set artwork from a URL |
 | Subtitles | Search and download (needs a subtitle plugin such as OpenSubtitles) |
 | Playback | Who's watching what, play or queue on a device, pause, seek, volume, on-screen messages. Devices can be named ("pause the Living Room TV"). |
-| Server | Scheduled tasks (list, run now), server status and activity log |
+| Server | Scheduled tasks (list, run now, change schedule), server status and activity log |
 | Admin *(admin mode)* | Server logs, plugins and updates, users and devices, restart (refuses while someone is watching unless forced) |
 | Files *(admin mode)* | Inspect an item's files, rename to Jellyfin's naming, merge or split versions, move a duplicate to the trash, restore from the trash |
 | Radarr / Sonarr *(optional)* | Look up and add, list by state (missing, below cutoff…), missing episodes, search now, change profile or monitoring, queue and calendar. In admin mode: rename, delete, manual import of stuck downloads, queue removal. |
