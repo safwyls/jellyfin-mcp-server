@@ -27,7 +27,7 @@ file when you add, rename or remove a tool.
 | [Artwork](#artwork) (`images.py`) | 2 |
 | [Subtitles](#subtitles) (`subtitles.py`) | 2 |
 | [Playback and devices](#playback-and-devices) (`sessions.py`) | 4 |
-| [Scheduled tasks](#scheduled-tasks) (`tasks.py`) | 2 |
+| [Scheduled tasks](#scheduled-tasks) (`tasks.py`) | 3 |
 | [Server status](#server-status) (`status.py`) | 1 |
 | [Administration](#administration) (`admin.py`) | 4 |
 | [Files](#files) (`files.py`) | 6 |
@@ -154,8 +154,9 @@ file when you add, rename or remove a tool.
 
 | Tool | Level | Hints | User | What it does |
 |------|-------|-------|------|--------------|
-| `list_scheduled_tasks` | read | read-only |  | List all scheduled tasks on the Jellyfin server with their IDs, names, and states. |
+| `list_scheduled_tasks` | read | read-only |  | List all scheduled tasks on the Jellyfin server with their IDs, names, states and schedules. |
 | `run_scheduled_task` | write | destructive |  | Trigger a scheduled task to run immediately. |
+| `set_task_triggers` | admin | destructive, idempotent |  | Replace a scheduled task's triggers (when it runs on its own), like the dashboard's task page. |
 
 ## Server status
 

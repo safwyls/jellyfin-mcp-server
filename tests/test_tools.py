@@ -1,8 +1,14 @@
 """Tool behaviour against a mocked Jellyfin: the requests sent and the shape returned."""
 
-import httpx
+import json
 
-from .conftest import call, params_of
+import httpx
+import pytest
+from fastmcp import Client
+
+from jellyfin_mcp.server import create_server
+
+from .conftest import call, call_error, make_settings, params_of
 from .test_summarize import STREAMS_1080_SDR, STREAMS_4K_HDR
 
 EMPTY = {"Items": [], "TotalRecordCount": 0}
@@ -161,3 +167,93 @@ async def test_modify_playlist(jf, mcp_client):
     assert msg == "Added 2 item(s). Removed 1 item(s)."
     assert params_of(add) == {"Ids": "a,b", "UserId": "u-alice"}
     assert params_of(remove) == {"EntryIds": "e1"}
+
+
+# --- Scheduled tasks ----------------------------------------------------------------------
+
+HOUR = 36_000_000_000
+GUIDE_TASK = {
+    "Id": "guide1", "Name": "Refresh Guide", "State": "Idle",
+    "Triggers": [{"Type": "IntervalTrigger", "IntervalTicks": 24 * HOUR}],
+    "LastExecutionResult": {"EndTimeUtc": "2026-11-29T23:54:20Z", "Status": "Completed"},
+}
+
+
+@pytest.fixture
+async def admin_client():
+    async with Client(create_server(make_settings(JELLYFIN_MCP_MODE="admin"))) as client:
+        yield client
+
+
+async def test_list_scheduled_tasks_shows_triggers(jf, mcp_client):
+    weekly = {"Type": "WeeklyTrigger", "DayOfWeek": "Sunday", "TimeOfDayTicks": 2 * HOUR + HOUR // 2,
+              "MaxRuntimeTicks": HOUR}
+    jf.get("/ScheduledTasks").respond(json=[
+        GUIDE_TASK,
+        {"Id": "t2", "Name": "Other", "State": "Idle", "Triggers": [weekly, {"Type": "StartupTrigger"}]},
+        {"Id": "t3", "Name": "Manual", "State": "Idle", "Triggers": []},
+    ])
+    data = await call(mcp_client, "list_scheduled_tasks")
+    assert data[0]["triggers"] == ["every 24h"]
+    assert data[0]["last_result"] == "Completed"
+    assert data[1]["triggers"] == ["weekly on Sunday at 02:30 (max runtime 1h)", "at startup"]
+    assert data[2]["triggers"] == []
+
+
+async def test_set_task_triggers_replaces_schedule(jf, admin_client):
+    new = [{"Type": "IntervalTrigger", "IntervalTicks": 6 * HOUR},
+           {"Type": "DailyTrigger", "TimeOfDayTicks": 3 * HOUR + HOUR // 4}]
+    jf.get("/ScheduledTasks/guide1").mock(side_effect=[
+        httpx.Response(200, json=GUIDE_TASK),
+        httpx.Response(200, json={**GUIDE_TASK, "Triggers": new}),
+    ])
+    post = jf.post("/ScheduledTasks/guide1/Triggers").respond(204)
+    data = await call(admin_client, "set_task_triggers", task_id="guide1", triggers=[
+        {"type": "interval", "every_hours": 6},
+        {"type": "daily", "time": "03:15"},
+    ])
+    assert json.loads(post.calls[0].request.content) == new
+    assert data == {"id": "guide1", "name": "Refresh Guide", "before": ["every 24h"],
+                    "after": ["every 6h", "daily at 03:15"]}
+
+
+async def test_set_task_triggers_weekly_startup_and_empty(jf, admin_client):
+    jf.get("/ScheduledTasks/guide1").respond(json=GUIDE_TASK)
+    post = jf.post("/ScheduledTasks/guide1/Triggers").respond(204)
+    await call(admin_client, "set_task_triggers", task_id="guide1", triggers=[
+        {"type": "weekly", "day": "Friday", "time": "23:00", "max_runtime_hours": 1.5},
+        {"type": "startup"},
+        {"type": "interval", "every_hours": 0.5},
+    ])
+    assert json.loads(post.calls[0].request.content) == [
+        {"Type": "WeeklyTrigger", "TimeOfDayTicks": 23 * HOUR, "DayOfWeek": "Friday",
+         "MaxRuntimeTicks": 3 * HOUR // 2},
+        {"Type": "StartupTrigger"},
+        {"Type": "IntervalTrigger", "IntervalTicks": HOUR // 2},
+    ]
+    await call(admin_client, "set_task_triggers", task_id="guide1", triggers=[])
+    assert json.loads(post.calls[1].request.content) == []
+
+
+@pytest.mark.parametrize(
+    ("trigger", "message"),
+    [
+        ({"type": "interval"}, "every_hours of at least 0.25"),
+        ({"type": "interval", "every_hours": 0.1}, "every_hours of at least 0.25"),
+        ({"type": "daily", "time": "25:00"}, 'time as "HH:MM"'),
+        ({"type": "daily"}, 'time as "HH:MM"'),
+        ({"type": "weekly", "time": "03:00"}, "needs day"),
+        ({"type": "startup", "time": "03:00"}, "doesn't take time"),
+        ({"type": "interval", "every_hours": 6, "day": "Monday"}, "doesn't take day"),
+        ({"type": "startup", "max_runtime_hours": 0}, "more than 0"),
+    ],
+)
+async def test_set_task_triggers_rejects_bad_triggers(jf, admin_client, trigger, message):
+    post = jf.post("/ScheduledTasks/guide1/Triggers").respond(204)
+    error = await call_error(admin_client, "set_task_triggers", task_id="guide1", triggers=[trigger])
+    assert message in error
+    assert not post.called
+
+
+async def test_set_task_triggers_is_admin_only(mcp_client):
+    assert "set_task_triggers" not in {t.name for t in await mcp_client.list_tools()}

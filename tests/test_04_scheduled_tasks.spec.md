@@ -1,6 +1,6 @@
 # Test Suite: Scheduled Tasks
 
-Tools under test: `list_scheduled_tasks`, `run_scheduled_task`
+Tools under test: `list_scheduled_tasks`, `run_scheduled_task`, `set_task_triggers`
 
 ---
 
@@ -49,3 +49,28 @@ Tools under test: `list_scheduled_tasks`, `run_scheduled_task`
 - **And** I immediately call `list_scheduled_tasks()` again
 - **Then** the triggered task's `state` may be `"Running"` or back to `"Idle"` (if it completed instantly)
 - **Note** This is a best-effort check — fast tasks may already finish before the second call
+
+### Test: tasks list their triggers
+- **Given** the result of `list_scheduled_tasks()`
+- **Then** each task has `triggers`, a list of strings such as `"every 24h"`, `"daily at 03:00"`, `"weekly on Sunday at 02:00"` or `"at startup"`
+
+---
+
+## Suite: set_task_triggers (admin mode)
+
+### Test: change a task's schedule and restore it
+- **Given** the "Refresh Guide" task from `list_scheduled_tasks()` and its current `triggers`
+- **When** I call `set_task_triggers(task_id=<id>, triggers=[{"type": "interval", "every_hours": 6}])`
+- **Then** `before` matches the triggers listed earlier and `after` is `["every 6h"]`
+- **And** the dashboard's task page shows the same schedule
+- **When** I call `set_task_triggers` again with the original triggers
+- **Then** `after` matches the original list
+
+### Test: bad triggers are refused before anything changes
+- **When** I call `set_task_triggers(task_id=<id>, triggers=[{"type": "daily", "time": "25:00"}])`
+- **Then** the call fails with a message about the `"HH:MM"` time
+- **And** the task's triggers are unchanged
+
+### Test: not offered outside admin mode
+- **Given** the server runs in `standard` mode
+- **Then** `set_task_triggers` is not in the tool list
